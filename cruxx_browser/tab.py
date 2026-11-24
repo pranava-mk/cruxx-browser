@@ -57,6 +57,8 @@ class Tab:
         self.blocked_popups = 0
         self.reader = False
         self.custom_title = ""
+        # The mute state lives on the tab. A new WebView gets it (see ensure_view).
+        self.muted = False
         self.last_active = time.monotonic()
         self.manager = None
         # Pending sign-in of this tab. Memory only. See passwords.py.
@@ -88,6 +90,21 @@ class Tab:
     def asleep(self):
         """True while the tab has no WebView."""
         return self.view is None
+
+    @property
+    def playing(self):
+        """True while the page plays sound."""
+        return self.view is not None and bool(self.view.is_playing_audio())
+
+    def set_muted(self, on):
+        """Mute or unmute the tab. The state stays while the tab sleeps."""
+        on = bool(on)
+        if on == self.muted:
+            return
+        self.muted = on
+        if self.view is not None:
+            self.view.set_is_muted(on)
+        self.win.tab_changed(self)
 
     @property
     def wandered(self):
@@ -140,11 +157,14 @@ class Tab:
         view.set_background_color(rgba(win.colors["background"]))
         self.view = view
         self.manager = manager
+        if self.muted:
+            view.set_is_muted(True)
         self.update_hidden_script()
         for name, handler in (
                 ("notify::title", self._on_meta),
                 ("notify::uri", self._on_meta),
                 ("notify::favicon", self._on_favicon),
+                ("notify::is-playing-audio", self._on_meta),
                 ("load-changed", self._on_load_changed),
                 ("load-failed", self._on_load_failed),
                 ("decide-policy", self._on_policy),

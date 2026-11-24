@@ -12,7 +12,7 @@ gi.require_version("WebKit2", "4.1")
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango, WebKit2  # noqa: E402
 
 from . import (cleanlink, floatvideo, memory, motion, omnibox, pins, reorder,  # noqa: E402
-               security, shortcuts, sleep, spaces, store, theme)
+               security, shortcuts, sleep, spaces, store, tabmenu, theme)
 from . import passwords as passwords_mod  # noqa: E402
 from .addressbar import (FIELD_HEIGHT, FIELD_WIDTH, LIFT, AddressPrompt,  # noqa: E402
                          SwitcherPrompt)
@@ -1028,7 +1028,113 @@ class Window(Gtk.ApplicationWindow):
             return False
         self.drag_end()
         Gtk.drag_finish(ctx, True, False, stamp)
+        self.drop_on_page(tab)
+        return True
+
+    def can_drop_on_page(self, tab):
+        """Return True if a drop of TAB on the page can make a split.
+
+        The setting "split_enabled" does not count here: a drop turns it on.
+        """
+        if tab not in self.tabs or tab.pinned or tab.floating or self.active is None:
+            return False
+        if tab is self.active:
+            return self.split_partner(tab) is not None
+        cur = self.active
+        return (cur in self.tabs and not cur.pinned and not cur.floating
+                and self.split_of(cur) is None)
+
+    def drop_on_page(self, tab):
+        """Split the page with the dropped TAB. This turns Split View on if needed."""
+        if not self.can_drop_on_page(tab):
+            return False
+        if not self.split_on():
+            self.set_option("split_enabled", True)
+            if not self.split_on():
+                return False
+        if tab is self.active:
+            return self.open_in_split(tab)
         self.split_with(tab)
+        return self.split_of(tab) is not None
+
+    def split_partner(self, tab):
+        """Return the tab that "Open in Split View" pairs with TAB, or None.
+
+        This is the active tab. If TAB is the active tab, it is the next loose tab.
+        A pin, a floating tab and a tab in a pair cannot join.
+        """
+        if (tab not in self.tabs or tab.pinned or tab.floating
+                or self.split_of(tab) is not None):
+            return None
+        cur = self.active
+        if cur is not tab:
+            if (cur is None or cur not in self.tabs or cur.pinned or cur.floating
+                    or self.split_of(cur) is not None):
+                return None
+            return cur
+        return spaces.choose_partner(self.tabs, tab, self.space.splits)
+
+    def open_in_split(self, tab):
+        """Pair TAB with the active tab, or with the next loose tab. Return True if done."""
+        partner = self.split_partner(tab)
+        if partner is None:
+            return False
+        if not self.split_on():
+            self.set_option("split_enabled", True)
+            if not self.split_on():
+                return False
+        if partner is self.active:
+            self._pair(partner, tab)
+        else:
+            self._pair(tab, partner)
+            self.select_tab(tab)
+        return True
+
+    def swap_split(self, tab):
+        """Swap the two panes of the pair of TAB. The tab order follows the panes."""
+        split = self.split_of(tab)
+        if split is None:
+            return False
+        if tab is not self.active:
+            self.select_tab(tab)
+        space = self.space_of(tab)
+        space.splits.remove(split)
+        # The views go back to the stack before the pane widgets go.
+        for member in (split.a, split.b):
+            if member.view is not None:
+                self._place(member)
+        if split.widget is not None:
+            self.stack.remove(split.widget)
+            split.widget.destroy()
+            split.widget = None
+            split.panes = None
+        split.a, split.b = split.b, split.a
+        split.ratio = spaces.clamp_ratio(1 - split.ratio)
+        split.sized = False
+        space.splits.append(split)
+        spaces.regroup(space.tabs, space.splits)
+        self._show(self.active)
+        self.refresh()
+        self.schedule_save()
+        return True
+
+    def separate_split(self, tab):
+        """Make the two tabs of the pair of TAB normal tabs again."""
+        if self.split_of(tab) is None:
+            return False
+        if tab is not self.active:
+            self.select_tab(tab)
+        self.unsplit_active()
+        return True
+
+    def close_split(self, tab):
+        """Close both pages of the pair of TAB."""
+        split = self.split_of(tab)
+        if split is None:
+            return False
+        partner = split.other(tab)
+        self.close_tab(tab)
+        self.close_tab(partner)
         return True
 
     # spaces
@@ -1063,16 +1169,23 @@ class Window(Gtk.ApplicationWindow):
     def cycle_space(self, delta):
         self.go_to_space(spaces.step(self.space_index, len(self.spaces), delta))
 
-    def new_space(self, name=None, icon="", colour=0, shares_sign_ins=True, glide=False):
-        """Add a space and go to it. Return it, or None at the limit.
-
-        With GLIDE the pages slide. Without it the new space is just there.
-        """
+    def _make_space(self, name=None, icon="", colour=0, shares_sign_ins=True):
+        """Add a space at the end, but do not go to it. Return it, or None at the limit."""
         if len(self.spaces) >= spaces.MAX_SPACES:
             return None
         space = spaces.Space(name if name else spaces.next_name(self.spaces), icon,
                              colour, shares_sign_ins=shares_sign_ins)
         self.spaces.append(space)
+        return space
+
+    def new_space(self, name=None, icon="", colour=0, shares_sign_ins=True, glide=False):
+        """Add a space and go to it. Return it, or None at the limit.
+
+        With GLIDE the pages slide. Without it the new space is just there.
+        """
+        space = self._make_space(name, icon, colour, shares_sign_ins)
+        if space is None:
+            return None
         if glide:
             self.swipe.slide_to(len(self.spaces) - 1)
         else:
@@ -1086,10 +1199,11 @@ class Window(Gtk.ApplicationWindow):
             self._refresh_src = 0
         self._sync_strip()
 
-    def open_space_card(self, index=None):
+    def open_space_card(self, index=None, take=None):
         """Ask for the name, icon, colour (and sign-ins of a new space) in a popover.
 
-        INDEX is the space to change. None makes a new space.
+        INDEX is the space to change. None makes a new space. If TAKE is a tab,
+        the new space gets this tab, and the window goes to the space.
         """
         anchor = self.strip.spacebar.anchor()
         if not anchor.get_mapped():
@@ -1097,9 +1211,16 @@ class Window(Gtk.ApplicationWindow):
         if index is None:
             if len(self.spaces) >= spaces.MAX_SPACES:
                 return None
-            card = SpacePopover(anchor, None, spaces.next_name(self.spaces),
-                                lambda name, icon, colour, shares: self.new_space(
-                                    name, icon, colour, shares, glide=True))
+            def make(name, icon, colour, shares):
+                if take is None:
+                    return self.new_space(name, icon, colour, shares, glide=True)
+                space = self._make_space(name, icon, colour, shares)
+                if space is not None:
+                    self.move_to_space(take, len(self.spaces) - 1)
+                    self.go_to_space(len(self.spaces) - 1)
+                return space
+
+            card = SpacePopover(anchor, None, spaces.next_name(self.spaces), make)
         else:
             if not 0 <= index < len(self.spaces):
                 return None
@@ -2458,47 +2579,217 @@ class Window(Gtk.ApplicationWindow):
         if widget is not None:
             widget.start_rename()
 
-    def tab_menu(self, tab, event):
+    def menu_state(self, tab):
+        """Return the facts that decide which items the menu of TAB shows."""
+        shown = tab in self.tabs
+        split = self.split_of(tab)
+        partner = split.other(tab) if split is not None else None
+        below = tabmenu.tabs_below(self.tabs, tab, partner)
+        return {
+            "pinned": tab.pinned,
+            "wandered": tab.wandered,
+            "private": tab.private,
+            "pinnable": shown,
+            "can_rehome": bool(pins.clean_home(tab.url)) and not pins.same_page(
+                tab.home, tab.url),
+            "can_move": shown and not tab.floating and not tab.peek,
+            "in_split": split is not None,
+            "can_split": self.split_partner(tab) is not None,
+            "has_url": bool(tab.url) and tab.url != "about:blank",
+            "muted": tab.muted,
+            "can_sleep": (tab.view is not None and tab is not self.active
+                          and tab not in self.visible_tabs() and not tab.floating),
+            "awake_item": bool(self.store.settings["keep_awake_enabled"] and tab.host),
+            "side": self.side,
+            "can_close_others": bool(tabmenu.others_to_close(self.tabs, tab, partner)),
+            "can_close_below": bool(below),
+        }
+
+    def _tab_actions(self, tab):
+        """Return the action of each menu key for TAB."""
+        def select_first(run):
+            def go(*_):
+                if tab is not self.active:
+                    self.select_tab(tab)
+                run()
+            return go
+
+        return {
+            "back": lambda *_: self.pin_go_home(tab),
+            "rehome": lambda *_: self.pin_rehome(tab),
+            "unpin": lambda *_: self.unpin_tab(tab),
+            "pin": lambda *_: self.pin_tab(tab),
+            "swap": lambda *_: self.swap_split(tab),
+            "separate": lambda *_: self.separate_split(tab),
+            "close_both": lambda *_: self.close_split(tab),
+            "split": lambda *_: self.open_in_split(tab),
+            "rename": lambda *_: self.rename_tab(tab),
+            "duplicate": lambda *_: self.duplicate(tab),
+            "site": select_first(lambda: self.open_site_card(tab)),
+            "copy": lambda *_: self.copy_tab_text(tab, tab.url),
+            "markdown": lambda *_: self.copy_tab_text(
+                tab, tabmenu.markdown_link(tab.title, tab.url)),
+            "clean": lambda *_: self.copy_tab_text(tab, cleanlink.clean_link(tab.url)),
+            "mute": lambda *_: self.toggle_mute(tab),
+            "sleep": lambda *_: self.sleep_tab(tab),
+            "close": lambda *_: self.close_tab(tab),
+            "close_others": lambda *_: self.close_others(tab),
+            "close_below": lambda *_: self.close_below(tab),
+        }
+
+    def build_tab_menu(self, tab):
+        """Return the Gtk.Menu for TAB. Do not show it."""
         menu = Gtk.Menu()
-        if tab.pinned and tab.wandered:
-            home = Gtk.MenuItem(label="Go to pinned page")
-            home.connect("activate", lambda *_: self.pin_go_home(tab))
-            menu.append(home)
-        rename = Gtk.MenuItem(label="Rename pin" if tab.pinned else "Rename tab")
-        rename.connect("activate", lambda *_: self.rename_tab(tab))
-        menu.append(rename)
-        if tab.pinned:
-            unpin = Gtk.MenuItem(label="Unpin")
-            unpin.connect("activate", lambda *_: self.unpin_tab(tab))
-            menu.append(unpin)
-        else:
-            pin = Gtk.MenuItem(label="Pin tab")
-            # A private tab cannot be pinned.
-            pin.set_sensitive(not tab.private and tab in self.tabs)
-            pin.connect("activate", lambda *_: self.pin_tab(tab))
-            menu.append(pin)
-        again = Gtk.MenuItem(label="Duplicate")
-        again.set_sensitive(bool(tab.url))
-        again.connect("activate", lambda *_: self.duplicate(tab))
-        menu.append(again)
-        if self.split_on() and self.split_of(tab) is not None:
-            separate = Gtk.MenuItem(label="Separate split tabs")
-            separate.connect("activate", lambda *_: self.unsplit_active())
-            menu.append(separate)
-        if self.store.settings["keep_awake_enabled"] and tab.host:
-            awake = Gtk.CheckMenuItem(label="Keep This Site Awake")
-            awake.set_active(self.is_kept_awake(tab))
-            awake.connect("toggled", lambda i: self.set_kept_awake(tab, i.get_active()))
-            menu.append(awake)
+        actions = self._tab_actions(tab)
+        for key, label, enabled in tabmenu.items(self.menu_state(tab)):
+            if key is None:
+                menu.append(Gtk.SeparatorMenuItem())
+                continue
+            if key == "awake":
+                item = Gtk.CheckMenuItem(label=label)
+                item.set_active(self.is_kept_awake(tab))
+                item.connect("toggled", lambda i: self.set_kept_awake(tab, i.get_active()))
+            elif key == "move":
+                item = Gtk.MenuItem(label=label)
+                item.set_submenu(self._move_menu(tab))
+            else:
+                item = Gtk.MenuItem(label=label)
+                item.connect("activate", actions[key])
+            item.set_sensitive(enabled)
+            menu.append(item)
+        return menu
+
+    def _move_menu(self, tab):
+        """Return the submenu with the spaces that TAB can go to."""
+        sub = Gtk.Menu()
+        here = self.space_of(tab)
+        for index, space in enumerate(self.spaces):
+            if space is here:
+                continue
+            item = Gtk.MenuItem(label=space.name)
+            item.connect("activate", lambda _i, n=index: self.move_to_space(tab, n))
+            sub.append(item)
+        if len(self.spaces) > 1:
+            sub.append(Gtk.SeparatorMenuItem())
+        new = Gtk.MenuItem(label="New Space\u2026")
+        new.set_sensitive(len(self.spaces) < spaces.MAX_SPACES)
+        new.connect("activate", lambda *_: self.open_space_card(None, take=tab))
+        sub.append(new)
+        return sub
+
+    def tab_menu(self, tab, event):
+        menu = self.build_tab_menu(tab)
         menu.show_all()
         menu.attach_to_widget(self.strip.items.get(tab) or self, None)
         menu.connect("selection-done", lambda m: GLib.idle_add(m.destroy))
         menu.popup_at_pointer(event)
 
+    def copy_tab_text(self, tab, text):
+        """Put TEXT on the clipboard. Say so in a toast."""
+        if not text:
+            return
+        Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(text, -1)
+        self.toast("Link copied")
+
+    def toggle_mute(self, tab):
+        tab.set_muted(not tab.muted)
+
+    def pin_rehome(self, tab):
+        """Make the page that the pin shows now its home page."""
+        home = pins.clean_home(tab.url)
+        if not tab.pinned or not home:
+            return False
+        tab.home = home
+        self.tab_changed(tab)
+        self.refresh()
+        self.schedule_save()
+        return True
+
+    def close_others(self, tab):
+        """Close every loose tab but TAB (and the other page of its pair)."""
+        if tab not in self.tabs:
+            return
+        split = self.split_of(tab)
+        partner = split.other(tab) if split is not None else None
+        going = tabmenu.others_to_close(self.tabs, tab, partner)
+        if tab is not self.active:
+            self.select_tab(tab)
+        for other in going:
+            self.close_tab(other)
+
+    def close_below(self, tab):
+        """Close the loose tabs after TAB."""
+        split = self.split_of(tab)
+        partner = split.other(tab) if split is not None else None
+        going = tabmenu.tabs_below(self.tabs, tab, partner)
+        if self.active in going:
+            self.select_tab(tab)
+        for other in going:
+            self.close_tab(other)
+
+    def move_to_space(self, tab, index):
+        """Move TAB to the space INDEX. Return True if it moved.
+
+        A pin stays a pin. A tab in a pair leaves the pair first. The WebView
+        belongs to the web context of its space. If the new space has other
+        sign-ins, the view goes and a new one opens in the right context when
+        the tab wakes. A private tab keeps its context in memory.
+        """
+        if not 0 <= index < len(self.spaces):
+            return False
+        dst = self.spaces[index]
+        src = self.space_of(tab)
+        if src is None or src is dst or tab.floating or tab.peek:
+            return False
+        split = self.split_of(tab)
+        partner = split.other(tab) if split is not None else None
+        if split is not None:
+            self._drop_split(split)
+        position = src.tabs.index(tab)
+        src.tabs.remove(tab)
+        if src.previous is tab:
+            src.previous = None
+        current = src is self.space
+        replace = src.active is tab
+        if replace:
+            if partner is not None and partner in src.tabs:
+                chosen = partner
+            elif src.tabs:
+                chosen = src.tabs[min(position, len(src.tabs) - 1)]
+            else:
+                chosen = None
+            src.active = chosen
+            if current:
+                if chosen is None:
+                    self.open_tab()
+                else:
+                    self.select_tab(chosen)
+        elif current and partner is not None and self.active is partner:
+            self._show(self.active)
+        wanted = self.ephemeral_ctx if tab.private else self.space_context(dst)
+        if tab.view is not None and tab.view.get_context() is not wanted:
+            tab.stored_url = tab.view.get_uri() or tab.stored_url
+            if tab.view.get_title():
+                tab.stored_title = tab.view.get_title()
+            self.clear_permission_bars(tab)
+            self._destroy_view(tab)
+            tab.manager = None
+            tab.reader = False
+        dst.tabs.append(tab)
+        dst.tabs.sort(key=lambda t: not t.pinned)
+        spaces.regroup(dst.tabs, dst.splits)
+        if dst.active is None:
+            dst.active = tab
+        self._animate = not self._no_anim
+        self.refresh()
+        self.schedule_save()
+        return True
+
     def drag_begin(self, tab):
         self.dragging = tab
         self.strip.drag_zone(True)
-        if self.split_on() and self.active is not None:
+        # The zone shows when Split View is off too. A drop on it turns Split View on.
+        if self.can_drop_on_page(tab):
             self.dropzone.show()
 
     def drag_end(self):

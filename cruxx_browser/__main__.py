@@ -26,7 +26,9 @@ def build_parser():
                                                   "pwfill", "pin-putdown", "pin-home",
                                                   "pin-everywhere", "swipe", "swipe-new",
                                                   "swipe-back", "swipe-top", "swipe-mid",
-                                                  "space-signins", "space-look"),
+                                                  "space-signins", "space-look",
+                                                  "tab-menu", "tab-mute", "tab-move",
+                                                  "tab-split", "tab-close"),
                         help=argparse.SUPPRESS)
     # Write a PNG of the main window just before a test run ends.
     parser.add_argument("--test-shot", metavar="FILE", help=argparse.SUPPRESS)

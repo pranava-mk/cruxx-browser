@@ -55,7 +55,11 @@ def draw_letter(widget, cr, text, size_px, weight, width, height, rgba):
 
 
 class Glyph(Gtk.DrawingArea):
-    """A small line icon. KIND is close, plus, sliders, up, down or bookmark."""
+    """A small line icon.
+
+    KIND is close, plus, sliders, up, down, bookmark, search, speaker or
+    speaker-muted (a speaker with a cross).
+    """
 
     def __init__(self, kind, size, extent, width=1.4):
         super().__init__()
@@ -66,6 +70,35 @@ class Glyph(Gtk.DrawingArea):
         self.set_halign(Gtk.Align.CENTER)
         self.set_valign(Gtk.Align.CENTER)
         self.connect("draw", self._draw)
+
+    def set_kind(self, kind):
+        """Draw another icon."""
+        if kind != self.kind:
+            self.kind = kind
+            self.queue_draw()
+
+    def _draw_speaker(self, cr, cx, cy, e, muted):
+        """Draw a speaker. The waves show sound. A cross shows mute."""
+        left = cx - e
+        cr.move_to(left, cy - e * 0.35)
+        cr.line_to(left + e * 0.55, cy - e * 0.35)
+        cr.line_to(left + e * 1.2, cy - e * 0.85)
+        cr.line_to(left + e * 1.2, cy + e * 0.85)
+        cr.line_to(left + e * 0.55, cy + e * 0.35)
+        cr.line_to(left, cy + e * 0.35)
+        cr.close_path()
+        cr.stroke()
+        if muted:
+            cr.move_to(cx + e * 0.45, cy - e * 0.4)
+            cr.line_to(cx + e, cy + e * 0.4)
+            cr.move_to(cx + e, cy - e * 0.4)
+            cr.line_to(cx + e * 0.45, cy + e * 0.4)
+            cr.stroke()
+        else:
+            for radius in (e * 0.5, e * 0.95):
+                cr.new_sub_path()
+                cr.arc(left + e * 1.2, cy, radius, -0.8, 0.8)
+                cr.stroke()
 
     def _draw(self, widget, cr):
         w, h = widget.get_allocated_width(), widget.get_allocated_height()
@@ -117,6 +150,8 @@ class Glyph(Gtk.DrawingArea):
             cr.move_to(cx + e * 0.35, cy + e * 0.35)
             cr.line_to(cx + e, cy + e)
             cr.stroke()
+        elif kind in ("speaker", "speaker-muted"):
+            self._draw_speaker(cr, cx, cy, e, kind == "speaker-muted")
         return False
 
 

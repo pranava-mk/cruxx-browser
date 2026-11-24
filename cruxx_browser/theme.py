@@ -171,6 +171,8 @@ menuitem:hover {{ background-color: {wash}; }}
 .cruxx-close {{ color: {muted_ink}; background-color: alpha({foreground}, 0.07); border-radius: 50%;
   opacity: 0; transition: opacity {quick}, background-color {quick}, color {quick}; }}
 .cruxx-row.hover .cruxx-close {{ opacity: 1; }}
+.cruxx-audio {{ color: {muted_ink}; transition: color {quick}; }}
+.cruxx-audio:hover {{ color: alpha({foreground}, 0.7); }}
 .cruxx-door {{ color: {muted_ink}; padding: 0; border: none; min-width: 26px;
   min-height: 26px; border-radius: 8px; }}
 .cruxx-door:hover, .cruxx-door:checked {{ background-color: {hover}; color: alpha({foreground}, 0.7); }}

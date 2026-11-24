@@ -108,6 +108,21 @@ class TabRow(Gtk.EventBox):
         box.pack_start(self.mark, False, False, 0)
         box.pack_start(self.label, True, True, 0)
         box.pack_end(self.close, False, False, 0)
+        # A speaker shows while the tab plays sound or is muted. A click mutes.
+        self.audio = Gtk.EventBox()
+        self.audio.set_visible_window(False)
+        self.audio.set_size_request(15, 15)
+        self.audio.set_valign(Gtk.Align.CENTER)
+        self.audio_glyph = Glyph("speaker", 15, 11, 1.2)
+        self.audio.add(self.audio_glyph)
+        # The slot has no_show_all, so show_all does not reach the glyph.
+        # Show the glyph here. The slot alone then controls what shows.
+        self.audio_glyph.show()
+        self.audio.get_style_context().add_class("cruxx-audio")
+        self.audio.set_no_show_all(True)
+        self.audio.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+        self.audio.connect("button-press-event", self._on_audio_press)
+        box.pack_end(self.audio, False, False, 0)
         # A small note while the video of this tab floats in its own window.
         self.float_mark = Gtk.Label(label="floating")
         self.float_mark.get_style_context().add_class("cruxx-float-mark")
@@ -126,6 +141,13 @@ class TabRow(Gtk.EventBox):
             return False
         if event.button == 1:
             self.win.close_tab(self.tab)
+        return True
+
+    def _on_audio_press(self, _w, event):
+        if event.button in (8, 9):
+            return False
+        if event.button == 1:
+            self.win.toggle_mute(self.tab)
         return True
 
     def _on_press(self, _w, event):
@@ -194,7 +216,7 @@ class TabRow(Gtk.EventBox):
         tab = self.tab
         paired = self.win.pair_state(tab)
         state = (tab.title, tab.favicon, tab.url, live, tab.private, tab.blocked_popups,
-                 paired, tab.floating)
+                 paired, tab.floating, tab.playing, tab.muted)
         if state == self._shown:
             return
         self._shown = state
@@ -203,6 +225,9 @@ class TabRow(Gtk.EventBox):
         blank = not tab.url or tab.url == "about:blank"
         self.mark.set_visible(not blank)
         self.float_mark.set_visible(tab.floating)
+        self.audio.set_visible(tab.playing or tab.muted)
+        self.audio_glyph.set_kind("speaker-muted" if tab.muted else "speaker")
+        self.audio.set_tooltip_text("Unmute this tab" if tab.muted else "Mute this tab")
         self.mark.set_content(tab.favicon, letter_for(tab.url, tab.title))
         context = self.get_style_context()
         for name, on in (("live", live), ("private", tab.private),
