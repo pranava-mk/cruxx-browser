@@ -9,7 +9,7 @@ gi.require_version("Gdk", "3.0")
 gi.require_version("WebKit2", "4.1")
 from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
-from . import omnibox, pintest, pwtest, store  # noqa: E402
+from . import omnibox, pintest, pwtest, spacetest, store  # noqa: E402
 from .shield import Shield  # noqa: E402
 from .window import Window  # noqa: E402
 
@@ -71,7 +71,7 @@ class CruxxApp(Gtk.Application):
     def _first_launch(self, opts):
         self.opts = opts
         self.pw_port = 0
-        if opts.test_action in pintest.ACTIONS:
+        if opts.test_action in pintest.ACTIONS or opts.test_action in spacetest.ACTIONS:
             # The pin tests use pages of a local server. They never use the network.
             self.pw_server, self.pw_port = pwtest.start_server()
             opts.test_url = "http://127.0.0.1:%d/start.html" % self.pw_port
@@ -162,6 +162,8 @@ class CruxxApp(Gtk.Application):
             return pwtest.Driver(self, action, self.pw_port).start()
         if action in pintest.ACTIONS:
             return pintest.Driver(self, action, self.pw_port).start()
+        if action in spacetest.ACTIONS:
+            return spacetest.Driver(self, action, self.pw_port).start()
         if action == "wall":
             if win.store.settings["wall"]["kind"] == "off":
                 win.set_option("wall", dict(win.store.settings["wall"], kind="omarchy"))

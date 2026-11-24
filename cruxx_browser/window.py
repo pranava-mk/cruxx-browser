@@ -17,6 +17,8 @@ from . import passwords as passwords_mod  # noqa: E402
 from .addressbar import (FIELD_HEIGHT, FIELD_WIDTH, LIFT, AddressPrompt,  # noqa: E402
                          SwitcherPrompt)
 from .sidebar import TabStrip, drop_targets  # noqa: E402
+from .spacepop import SpacePopover  # noqa: E402
+from .spaceswipe import SpaceSwipe  # noqa: E402
 from .tab import Tab, js_call, read_resource, rgba  # noqa: E402
 from .wallview import WallView  # noqa: E402
 from .widgets import Glyph  # noqa: E402
@@ -63,9 +65,14 @@ def _configure_context(ctx):
     return ctx
 
 
-def create_persistent_context():
-    data = os.path.join(store.data_dir(), "web")
-    cache = os.path.join(store.cache_dir(), "web")
+def create_persistent_context(data=None, cache=None):
+    """Build a hardened context that keeps its data in DATA and its cache in CACHE.
+
+    The default is the main web store. A space with its own sign-ins passes
+    the directories of its own store (see store.space_store_dirs).
+    """
+    data = data or os.path.join(store.data_dir(), "web")
+    cache = cache or os.path.join(store.cache_dir(), "web")
     store.make_private_dir(data)
     store.make_private_dir(cache)
     manager = WebKit2.WebsiteDataManager(
@@ -289,9 +296,14 @@ class Window(Gtk.ApplicationWindow):
         self._theme_watcher = theme.Watcher(self._on_theme_changed)
         self.persistent_ctx = create_persistent_context()
         self.ephemeral_ctx = create_ephemeral_context()
+        # The contexts of the spaces with their own sign-ins, by space id.
+        # A context is made when the first view of its space needs it.
+        self.space_ctxs = {}
         for ctx in (self.persistent_ctx, self.ephemeral_ctx):
             ctx.connect("download-started", self._on_download_started)
+        self.swipe = SpaceSwipe(self)
         self._build()
+        self.strip.attach_swipe(self.swipe)
         self.connect("key-press-event", self._on_key)
         self.connect("window-state-event", self._on_state)
         self.passwords = passwords_mod.Passwords(self)
@@ -323,9 +335,14 @@ class Window(Gtk.ApplicationWindow):
         With the setting "pins_everywhere", the pins of the first space show
         first in every other space. They are the same Tab objects.
         """
-        if self.space_index == 0 or not self.store.settings["pins_everywhere"]:
-            return self.tabs
-        return [t for t in self.spaces[0].tabs if t.pinned] + self.tabs
+        return self.shown_tabs_for(self.space_index)
+
+    def shown_tabs_for(self, index):
+        """Return the tabs that the strip shows for the space INDEX."""
+        tabs = self.spaces[index].tabs
+        if index == 0 or not self.store.settings["pins_everywhere"]:
+            return tabs
+        return [t for t in self.spaces[0].tabs if t.pinned] + tabs
 
     def visible_tabs(self):
         """Return the tabs that show now. A split pair gives two tabs."""
@@ -444,8 +461,8 @@ class Window(Gtk.ApplicationWindow):
         self.unsplit_item = Gtk.MenuItem(label="Separate split tabs")
         self.unsplit_item.set_no_show_all(True)
         self.unsplit_item.connect("activate", lambda *_: self.unsplit_active())
-        space_item = Gtk.MenuItem(label="New space")
-        space_item.connect("activate", lambda *_: self.new_space())
+        space_item = Gtk.MenuItem(label="New space\u2026")
+        space_item.connect("activate", lambda *_: self.open_space_card(None))
         for item in (settings_item, Gtk.SeparatorMenuItem(), self.pause_item, reader,
                      hide, unhide, origin, self.awake_item, self.split_item,
                      self.unsplit_item, space_item, self.popup_item):
@@ -538,6 +555,9 @@ class Window(Gtk.ApplicationWindow):
             self.apply_wall()
         elif key == "reduce_motion":
             self.apply_motion()
+        elif key == "space_buttons":
+            self.strip.spacebar._shown = None
+            self.refresh()
         return True
 
     def apply_motion(self):
@@ -605,25 +625,47 @@ class Window(Gtk.ApplicationWindow):
                 types |= int(getattr(WebKit2.WebsiteDataTypes, name))
         return WebKit2.WebsiteDataTypes(types)
 
+    def _each_context(self, run, done):
+        """Call RUN(ctx, finished) for every context. Then call DONE(ok) once."""
+        contexts = self.all_contexts()
+        state = {"left": len(contexts), "ok": True}
+
+        def one(good):
+            state["ok"] = state["ok"] and good
+            state["left"] -= 1
+            if state["left"] == 0 and done:
+                done(state["ok"])
+
+        for ctx in contexts:
+            run(ctx, one)
+
     def clear_website_data(self, done=None):
-        """Remove all website data of the normal profile."""
-        manager = self.persistent_ctx.get_website_data_manager()
+        """Remove all website data of the normal profile, in every space."""
+        types = self._all_types()
 
-        def finished(_m, result):
-            try:
-                manager.clear_finish(result)
-                ok = True
-            except GLib.Error as exc:
-                log.warning("clear data failed: %s", exc.message)
-                ok = False
-            if done:
-                done(ok)
+        def run(ctx, finished):
+            manager = ctx.get_website_data_manager()
 
-        manager.clear(self._all_types(), 0, None, finished)
+            def cleared(_m, result):
+                try:
+                    manager.clear_finish(result)
+                    ok = True
+                except GLib.Error as exc:
+                    log.warning("clear data failed: %s", exc.message)
+                    ok = False
+                finished(ok)
+
+            manager.clear(types, 0, None, cleared)
+
+        self._each_context(run, done)
 
     def clear_site_data(self, host, done=None):
-        """Remove the website data records of HOST only."""
-        manager = self.persistent_ctx.get_website_data_manager()
+        """Remove the website data records of HOST only, in every space."""
+        self._each_context(lambda ctx, finished: self._clear_site_in(ctx, host, finished),
+                           done)
+
+    def _clear_site_in(self, ctx, host, done):
+        manager = ctx.get_website_data_manager()
         types = self._all_types()
 
         def removed(_m, result):
@@ -633,32 +675,29 @@ class Window(Gtk.ApplicationWindow):
             except GLib.Error as exc:
                 log.warning("remove data failed: %s", exc.message)
                 ok = False
-            if done:
-                done(ok)
+            done(ok)
 
         def fetched(_m, result):
             try:
                 records = manager.fetch_finish(result)
             except GLib.Error as exc:
                 log.warning("fetch data failed: %s", exc.message)
-                if done:
-                    done(False)
+                done(False)
                 return
             mine = [r for r in records if store.data_matches(r.get_name(), host)]
             # WebKit can name a record by the registrable domain. Delete the
             # cookies of this exact host in a separate step.
-            self._clear_host_cookies(host)
+            self._clear_host_cookies(host, ctx)
             if not mine:
-                if done:
-                    done(True)
+                done(True)
                 return
             manager.remove(types, mine, None, removed)
 
         manager.fetch(types, None, fetched)
 
-    def _clear_host_cookies(self, host):
+    def _clear_host_cookies(self, host, ctx=None):
         """Delete the cookies of HOST only. Keep parent domain cookies."""
-        manager = self.persistent_ctx.get_website_data_manager()
+        manager = (ctx or self.persistent_ctx).get_website_data_manager()
         cookies = manager.get_cookie_manager()
 
         def got(_m, result, uri):
@@ -759,8 +798,39 @@ class Window(Gtk.ApplicationWindow):
         self.apply_wall()
 
     # contexts and views
-    def context(self, private):
-        return self.ephemeral_ctx if private else self.persistent_ctx
+    def space_of(self, tab):
+        """Return the space that holds TAB, or None (a peek tab has none)."""
+        for space in self.spaces:
+            if tab in space.tabs:
+                return space
+        return None
+
+    def space_context(self, space):
+        """Return the web context of SPACE. Make it if it has its own and none exists."""
+        if space.shares_sign_ins:
+            return self.persistent_ctx
+        ctx = self.space_ctxs.get(space.id)
+        if ctx is None:
+            data, cache = store.space_store_dirs(space.id)
+            ctx = create_persistent_context(data, cache)
+            ctx.connect("download-started", self._on_download_started)
+            self.space_ctxs[space.id] = ctx
+        return ctx
+
+    def context_for(self, tab):
+        """Return the web context for the views of TAB.
+
+        A private tab has the one in memory. Any other tab uses the context of
+        its space. A pin that shows in every space belongs to the first space.
+        A peek tab belongs to no space yet: it uses the current one.
+        """
+        if tab.private:
+            return self.ephemeral_ctx
+        return self.space_context(self.space_of(tab) or self.space)
+
+    def all_contexts(self):
+        """Return every context that keeps data: the main one and those of the spaces."""
+        return [self.persistent_ctx] + list(self.space_ctxs.values())
 
     def add_view(self, tab):
         tab.view.show()
@@ -986,65 +1056,80 @@ class Window(Gtk.ApplicationWindow):
         self.refresh()
         self.schedule_save()
 
+    def go_to_space(self, index):
+        """Go to space INDEX. The pages of the column slide (see spaceswipe.py)."""
+        self.swipe.slide_to(index)
+
     def cycle_space(self, delta):
-        self.switch_space(spaces.step(self.space_index, len(self.spaces), delta))
+        self.go_to_space(spaces.step(self.space_index, len(self.spaces), delta))
 
-    def new_space(self):
+    def new_space(self, name=None, icon="", colour=0, shares_sign_ins=True, glide=False):
+        """Add a space and go to it. Return it, or None at the limit.
+
+        With GLIDE the pages slide. Without it the new space is just there.
+        """
         if len(self.spaces) >= spaces.MAX_SPACES:
-            return
-        self.spaces.append(spaces.Space(spaces.next_name(self.spaces)))
-        self.switch_space(len(self.spaces) - 1)
+            return None
+        space = spaces.Space(name if name else spaces.next_name(self.spaces), icon,
+                             colour, shares_sign_ins=shares_sign_ins)
+        self.spaces.append(space)
+        if glide:
+            self.swipe.slide_to(len(self.spaces) - 1)
+        else:
+            self.switch_space(len(self.spaces) - 1)
+        return space
 
-    def rename_space(self, index):
-        """Ask for a name and an icon (a letter or an emoji) in a small popover."""
-        bar = self.strip.spacebar
-        if not 0 <= index < len(self.spaces) or index >= len(bar.dots):
-            return
-        space = self.spaces[index]
-        popover = Gtk.Popover.new(bar.dots[index])
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        box.set_border_width(6)
-        name = Gtk.Entry()
-        name.set_max_length(spaces.NAME_MAX)
-        name.set_text(space.name)
-        name.set_placeholder_text("Name")
-        icon = Gtk.Entry()
-        icon.set_max_length(12)
-        icon.set_text(space.icon)
-        icon.set_placeholder_text("Icon: a letter or an emoji")
-        state = {"save": False}
+    def sync_now(self):
+        """Match the strip to the tabs now, not in an idle call."""
+        if self._refresh_src:
+            GLib.source_remove(self._refresh_src)
+            self._refresh_src = 0
+        self._sync_strip()
 
-        def activate(*_):
-            state["save"] = True
-            popover.popdown()
+    def open_space_card(self, index=None):
+        """Ask for the name, icon, colour (and sign-ins of a new space) in a popover.
 
-        def closed(*_):
-            if state["save"]:
-                space.name = spaces.clean_name(name.get_text(), space.name)
-                space.icon = spaces.clean_icon(icon.get_text(), space.name)
+        INDEX is the space to change. None makes a new space.
+        """
+        anchor = self.strip.spacebar.anchor()
+        if not anchor.get_mapped():
+            anchor = self.overlay
+        if index is None:
+            if len(self.spaces) >= spaces.MAX_SPACES:
+                return None
+            card = SpacePopover(anchor, None, spaces.next_name(self.spaces),
+                                lambda name, icon, colour, shares: self.new_space(
+                                    name, icon, colour, shares, glide=True))
+        else:
+            if not 0 <= index < len(self.spaces):
+                return None
+            space = self.spaces[index]
+
+            def save(name, icon, colour, _shares):
+                space.name = spaces.clean_name(name, space.name)
+                space.icon = spaces.clean_icon(icon, space.name)
+                space.colour = spaces.clean_colour(colour)
                 self.refresh()
                 self.schedule_save()
-            GLib.idle_add(popover.destroy)
 
-        for entry in (name, icon):
-            entry.connect("activate", activate)
-            box.pack_start(entry, False, False, 0)
-        popover.connect("closed", closed)
-        popover.add(box)
-        box.show_all()
-        popover.popup()
-        name.grab_focus()
+            card = SpacePopover(anchor, space, space.name, save)
+        card.popup()
+        return card
 
-    def delete_space(self, index):
+    def delete_space(self, index, confirm=True):
         if len(self.spaces) <= 1 or not 0 <= index < len(self.spaces):
             return
         space = self.spaces[index]
-        if space.tabs:
+        own = not space.shares_sign_ins
+        if confirm and (space.tabs or own):
             dialog = Gtk.MessageDialog(
                 transient_for=self, modal=True, message_type=Gtk.MessageType.QUESTION,
                 buttons=Gtk.ButtonsType.YES_NO, text="Delete this space?")
-            dialog.set_property("secondary-text", "The space \"%s\" and its %d tab%s will close." % (
-                space.name, len(space.tabs), "" if len(space.tabs) == 1 else "s"))
+            text = "The space \"%s\" and its %d tab%s will close." % (
+                space.name, len(space.tabs), "" if len(space.tabs) == 1 else "s")
+            if own:
+                text += " Its own sign-ins and site data will be deleted."
+            dialog.set_property("secondary-text", text)
             response = dialog.run()
             dialog.destroy()
             if response != Gtk.ResponseType.YES:
@@ -1065,6 +1150,23 @@ class Window(Gtk.ApplicationWindow):
                 self.open_tab()
         self.refresh()
         self.schedule_save()
+        if own:
+            self._forget_space_store(space)
+
+    def _forget_space_store(self, space):
+        """Drop the context of SPACE and delete its data and cache directories."""
+        import gc
+        self.space_ctxs.pop(space.id, None)
+        # Free the context first, so that WebKit lets go of its files.
+        gc.collect()
+        store.remove_space_store(space.id)
+        # A web process can still write a file as it ends. Look again a little later.
+        GLib.timeout_add_seconds(3, self._remove_store_again, space.id)
+
+    @staticmethod
+    def _remove_store_again(space_id):
+        store.remove_space_store(space_id)
+        return False
 
     def _fix_active(self):
         """Drop an active pin that no space shows any more (its space went)."""
@@ -1077,22 +1179,51 @@ class Window(Gtk.ApplicationWindow):
                 continue
             space.active = space.tabs[0] if space.tabs else None
 
-    def space_menu(self, index, event, widget):
+    def space_menu(self, event, widget):
+        """Open the menu of the spaces: each space, then what to do to this one."""
         menu = Gtk.Menu()
-        rename = Gtk.MenuItem(label="Rename space")
-        rename.connect("activate", lambda *_: self.rename_space(index))
+        for index, space in enumerate(self.spaces):
+            item = Gtk.CheckMenuItem()
+            item.set_draw_as_radio(False)
+            item.set_active(index == self.space_index)
+            row = Gtk.Box(spacing=18)
+            name = Gtk.Label(label=space.name, xalign=0)
+            row.pack_start(name, True, True, 0)
+            if index < 9:
+                key = Gtk.Label(label="Alt+%d" % (index + 1), xalign=1)
+                key.get_style_context().add_class("muted")
+                row.pack_end(key, False, False, 0)
+            item.add(row)
+            item.connect("activate", self._on_space_item, index)
+            menu.append(item)
+        menu.append(Gtk.SeparatorMenuItem())
+        new = Gtk.MenuItem(label="New space\u2026")
+        new.set_sensitive(len(self.spaces) < spaces.MAX_SPACES)
+        new.connect("activate", lambda *_: self.open_space_card(None))
+        rename = Gtk.MenuItem(label="Rename / Icon and colour\u2026")
+        here = self.space_index
+        rename.connect("activate", lambda *_: self.open_space_card(here))
         delete = Gtk.MenuItem(label="Delete space")
         delete.set_sensitive(len(self.spaces) > 1)
-        delete.connect("activate", lambda *_: self.delete_space(index))
-        new = Gtk.MenuItem(label="New space")
-        new.set_sensitive(len(self.spaces) < spaces.MAX_SPACES)
-        new.connect("activate", lambda *_: self.new_space())
-        for item in (rename, delete, new):
+        delete.connect("activate", lambda *_: self.delete_space(here))
+        for item in (new, rename, delete):
             menu.append(item)
         menu.show_all()
         menu.attach_to_widget(widget, None)
         menu.connect("selection-done", lambda m: GLib.idle_add(m.destroy))
-        menu.popup_at_pointer(event)
+        if self.side == "left":
+            # The dot is at the foot. The menu opens upward.
+            menu.popup_at_widget(widget, Gdk.Gravity.NORTH_WEST,
+                                 Gdk.Gravity.SOUTH_WEST, event)
+        else:
+            menu.popup_at_widget(widget, Gdk.Gravity.SOUTH_EAST,
+                                 Gdk.Gravity.NORTH_EAST, event)
+        return menu
+
+    def _on_space_item(self, item, index):
+        # A check item toggles when it is picked. The state follows the space.
+        if index != self.space_index:
+            self.go_to_space(index)
 
     # wall behind a blank tab
     def apply_wall(self):
@@ -1424,7 +1555,10 @@ class Window(Gtk.ApplicationWindow):
     def _sync_strip(self):
         animate, self._animate = self._animate, False
         self.strip.sync(self.shown_tabs(), self.active, animate)
-        self.strip.spacebar.sync(self.spaces, self.space_index)
+        self.strip.spacebar.sync(self.spaces, self.space_index, self.side == "top",
+                                 self.store.settings["space_buttons"])
+        if not self.swipe.busy:
+            self.strip.set_wash(self.space.colour)
         self._set_title()
 
     def _set_title(self):
@@ -2077,6 +2211,8 @@ class Window(Gtk.ApplicationWindow):
                 active = max(0, min(space.last_normal, len(normal) - 1))
             rows.append({
                 "name": space.name, "icon": space.icon, "active": active,
+                "id": space.id, "colour": space.colour,
+                "shares_sign_ins": space.shares_sign_ins,
                 "tabs": [{"url": t.url, "title": t.page_title, "pinned": t.pinned,
                           "custom_title": t.custom_title, "home": t.home,
                           "pin_title": t.pin_title} for t in normal],
@@ -2104,7 +2240,8 @@ class Window(Gtk.ApplicationWindow):
         self._layout()
         restored = []
         for entry in session["spaces"]:
-            space = spaces.Space(entry["name"], entry["icon"])
+            space = spaces.Space(entry["name"], entry["icon"], entry["colour"],
+                                 entry["id"], entry["shares_sign_ins"])
             rows = entry["tabs"] if self.store.settings["restore_session"] else []
             for row in rows:
                 tab = Tab(self, row["url"], row["title"], row["pinned"])
@@ -2162,7 +2299,7 @@ class Window(Gtk.ApplicationWindow):
             if name == "Right":
                 return self._do(self._forward)
             if len(name) == 1 and name in "123456789" and not shift:
-                return self._do(lambda: self.switch_space(int(name) - 1))
+                return self._do(lambda: self.go_to_space(int(name) - 1))
             return False
         if not ctrl:
             return False

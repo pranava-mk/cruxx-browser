@@ -241,3 +241,68 @@ class StoreHardeningTest(StoreTest):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SpaceStoreTest(StoreTest):
+    ID = "cd" * 16
+
+    def make(self):
+        data, cache = store.space_store_dirs(self.ID)
+        for path in (data, cache):
+            os.makedirs(os.path.join(path, "sub"))
+            with open(os.path.join(path, "sub", "f"), "w") as handle:
+                handle.write("x")
+        return data, cache
+
+    def test_paths_are_under_our_dirs(self):
+        data, cache = store.space_store_dirs(self.ID)
+        self.assertEqual(data, os.path.join(store.data_dir(), "web", "spaces", self.ID))
+        self.assertEqual(cache, os.path.join(store.cache_dir(), "web", "spaces", self.ID))
+
+    def test_bad_id_refused(self):
+        for bad in ("../x", "", "..", "a/b", None):
+            with self.assertRaises(ValueError):
+                store.space_store_dirs(bad)
+            with self.assertRaises(ValueError):
+                store.remove_space_store(bad)
+
+    def test_remove(self):
+        data, cache = self.make()
+        other = os.path.join(store.data_dir(), "web", "spaces", "ef" * 16)
+        os.makedirs(other)
+        removed = store.remove_space_store(self.ID)
+        self.assertEqual(sorted(removed), sorted([data, cache]))
+        self.assertFalse(os.path.exists(data))
+        self.assertFalse(os.path.exists(cache))
+        self.assertTrue(os.path.isdir(other))
+
+    def test_missing_is_fine(self):
+        self.assertEqual(store.remove_space_store(self.ID), [])
+
+    def test_symlink_is_not_followed(self):
+        target = os.path.join(self.tmp.name, "precious")
+        os.makedirs(target)
+        with open(os.path.join(target, "keep"), "w") as handle:
+            handle.write("x")
+        data, _cache = store.space_store_dirs(self.ID)
+        os.makedirs(os.path.dirname(data))
+        os.symlink(target, data)
+        self.assertEqual(store.remove_space_store(self.ID), [])
+        self.assertTrue(os.path.exists(os.path.join(target, "keep")))
+        self.assertTrue(os.path.islink(data))
+
+    def test_parent_link_is_refused(self):
+        # "spaces" itself is a link out of our tree.
+        target = os.path.join(self.tmp.name, "outside")
+        os.makedirs(os.path.join(target, self.ID))
+        parent = os.path.join(store.data_dir(), "web")
+        os.makedirs(parent)
+        os.symlink(target, os.path.join(parent, "spaces"))
+        self.assertEqual(store.remove_space_store(self.ID), [])
+        self.assertTrue(os.path.isdir(os.path.join(target, self.ID)))
+
+    def test_setting_space_buttons(self):
+        self.assertIs(store.DEFAULT_SETTINGS["space_buttons"], False)
+        self.assertIs(store.check_option("space_buttons", True), True)
+        with self.assertRaises(ValueError):
+            store.check_option("space_buttons", "yes")

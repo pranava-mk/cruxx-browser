@@ -11,7 +11,8 @@ gi.require_version("Gdk", "3.0")
 gi.require_version("Pango", "1.0")
 from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
 
-from . import motion  # noqa: E402
+from . import motion, spaces  # noqa: E402
+from .pager import Pager  # noqa: E402
 from .widgets import Glyph, Mark, letter_for, track_hover  # noqa: E402
 
 SIDE_WIDTH = 232
@@ -121,11 +122,16 @@ class TabRow(Gtk.EventBox):
         self.update(False)
 
     def _on_close_press(self, _w, event):
+        if event.button in (8, 9):
+            return False
         if event.button == 1:
             self.win.close_tab(self.tab)
         return True
 
     def _on_press(self, _w, event):
+        if event.button in (8, 9):
+            # The mouse buttons for the spaces. The pager takes them.
+            return False
         if event.button == 1 and event.type == Gdk.EventType.DOUBLE_BUTTON_PRESS:
             self.start_rename()
         elif event.button == 1 and event.type == Gdk.EventType.BUTTON_PRESS:
@@ -228,6 +234,8 @@ class PinTile(Gtk.EventBox):
         self.update(False)
 
     def _on_press(self, _w, event):
+        if event.button in (8, 9):
+            return False
         ctrl = bool(event.state & Gdk.ModifierType.CONTROL_MASK)
         if event.button == 1 and event.type == Gdk.EventType.DOUBLE_BUTTON_PRESS:
             if ctrl:
@@ -313,57 +321,204 @@ class NewRow(Gtk.EventBox):
         self.show_all()
 
     def _on_press(self, _w, event):
+        if event.button in (8, 9):
+            return False
         if event.button == 1:
             self.win.open_tab()
         return True
 
 
-class SpaceBar(Gtk.Box):
-    """A row of small round marks, one for each space. Click to switch."""
+def space_icon_widget(space, size=12):
+    """Return the mark of SPACE: a symbolic icon if the theme has it, else a letter."""
+    icon = space.icon
+    if spaces.is_icon_name(icon):
+        theme = Gtk.IconTheme.get_default()
+        if theme is not None and theme.has_icon(icon):
+            image = Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.MENU)
+            image.set_pixel_size(size)
+            return image
+        icon = spaces.clean_icon("", space.name)
+    label = Gtk.Label(label=icon)
+    return label
 
-    SIZE = 18
+
+def _set_classes(widget, names, on_name):
+    """Give WIDGET only the class ON_NAME out of NAMES (or none)."""
+    context = widget.get_style_context()
+    for name in names:
+        if name != on_name:
+            context.remove_class(name)
+    if on_name:
+        context.add_class(on_name)
+
+
+TINTS = tuple("tint-%d" % i for i in range(1, len(spaces.COLOURS)))
+
+
+def tint_of(space):
+    return "tint-%d" % space.colour if space.colour else None
+
+
+class SpaceDot(Gtk.EventBox):
+    """One 26 by 26 button for the space on screen. A click opens the space menu.
+
+    The mark turns over when the space changes: it slides sideways in the
+    column, up or down in the strip.
+    """
+
+    SIZE = 26
 
     def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self.set_visible_window(True)
+        self.set_size_request(self.SIZE, self.SIZE)
+        self.set_valign(Gtk.Align.CENTER)
+        self.get_style_context().add_class("cruxx-spacedot")
+        self.stack = Gtk.Stack()
+        self.stack.set_transition_duration(220)
+        self.stack.set_halign(Gtk.Align.CENTER)
+        self.stack.set_valign(Gtk.Align.CENTER)
+        self.stack.set_size_request(self.SIZE, self.SIZE)
+        self.stack.connect("notify::transition-running", self._on_turned)
+        self.add(self.stack)
+        self.key = None
+        self.index = 0
+        self.turns = 0
+        self.connect("button-press-event", self._on_press)
+        track_hover(self)
+        self.show_all()
+        # The foot decides when the dot shows (the setting "One button per space").
+        self.set_no_show_all(True)
+
+    def sync(self, space, index, vertical):
+        """Show SPACE. Turn the mark over if it is another space than before."""
+        key = "%s-%s" % (space.id, space.icon)
+        _set_classes(self, TINTS, tint_of(space))
+        self.set_tooltip_text(
+            "%s. Alt+1 to Alt+9, or two fingers %s over the tabs, switch space."
+            % (space.name, "up or down" if vertical else "sideways"))
+        if key == self.key:
+            return
+        first = self.key is None
+        step = 1 if index >= self.index else -1
+        self.key, self.index = key, index
+        child = space_icon_widget(space)
+        child.show()
+        # A name is used once: the mark of the same space can come again before
+        # the old one is gone.
+        self.turns += 1
+        self.stack.add_named(child, "%s-%d" % (key, self.turns))
+        if vertical:
+            kind = (Gtk.StackTransitionType.SLIDE_UP if step > 0
+                    else Gtk.StackTransitionType.SLIDE_DOWN)
+        else:
+            kind = (Gtk.StackTransitionType.SLIDE_LEFT if step > 0
+                    else Gtk.StackTransitionType.SLIDE_RIGHT)
+        self.stack.set_transition_type(Gtk.StackTransitionType.NONE if first else kind)
+        self.stack.set_transition_duration(motion.ms(220))
+        self.stack.set_visible_child(child)
+        if not self.stack.get_transition_running():
+            self._drop_old()
+
+    def _on_turned(self, stack, _pspec):
+        if not stack.get_transition_running():
+            self._drop_old()
+
+    def _drop_old(self):
+        """Remove the marks that are out of sight."""
+        keep = self.stack.get_visible_child()
+        for child in self.stack.get_children():
+            if child is not keep:
+                child.destroy()
+
+    def _on_press(self, _w, event):
+        if event.button in (1, 3):
+            self.win.space_menu(event, self)
+        return True
+
+
+class SpaceButton(Gtk.EventBox):
+    """The button of one space, for the setting "One button per space"."""
+
+    SIZE = 26
+
+    def __init__(self, win, index, space, current):
+        super().__init__()
+        self.win = win
+        self.index = index
+        self.set_visible_window(True)
+        self.set_size_request(self.SIZE, self.SIZE)
+        self.set_valign(Gtk.Align.CENTER)
+        context = self.get_style_context()
+        context.add_class("cruxx-spacebtn")
+        if current:
+            context.add_class("live")
+            tint = tint_of(space)
+            if tint:
+                context.add_class(tint)
+        mark = space_icon_widget(space, 11)
+        mark.set_halign(Gtk.Align.CENTER)
+        mark.set_valign(Gtk.Align.CENTER)
+        self.add(mark)
+        key = "Alt+%d" % (index + 1) if index < 9 else ""
+        tip = ("%s (%s)" % (space.name, key)) if key else space.name
+        self.set_tooltip_text(tip + (". Click for the space menu." if current else ""))
+        self.connect("button-press-event", self._on_press, current)
+        track_hover(self)
+        self.show_all()
+
+    def _on_press(self, _w, event, current):
+        if event.button == 1 and not current:
+            self.win.go_to_space(self.index)
+        elif event.button in (1, 3):
+            self.win.space_menu(event, self)
+        return True
+
+
+class SpaceFoot(Gtk.Box):
+    """The dot, or one button for each space. It sits at the foot of the column."""
+
+    def __init__(self, win, strip):
         super().__init__(spacing=2)
         self.win = win
-        self.dots = []
+        self.strip = strip
+        self.dot = SpaceDot(win)
+        self.buttons = []
         self._shown = None
+        self._seen_id = None
         self.set_valign(Gtk.Align.CENTER)
         self.set_margin_start(6)
+        self.pack_start(self.dot, False, False, 0)
 
-    def sync(self, spaces, current):
-        """Make the marks match SPACES. Do nothing if nothing changed."""
-        state = (tuple((sp.name, sp.icon) for sp in spaces), current)
+    def anchor(self):
+        """Return the widget that a popover or menu points at."""
+        current = self.win.space_index
+        if self.buttons and current < len(self.buttons):
+            return self.buttons[current]
+        return self.dot
+
+    def sync(self, spaces_list, current, vertical, buttons_on):
+        """Make the foot match the spaces. Do nothing if nothing changed."""
+        space = spaces_list[current]
+        state = (tuple((sp.id, sp.name, sp.icon, sp.colour) for sp in spaces_list),
+                 current, vertical, buttons_on)
         if state == self._shown:
             return
         self._shown = state
-        for dot in self.dots:
-            dot.destroy()
-        self.dots = []
-        for index, space in enumerate(spaces):
-            dot = Gtk.EventBox()
-            dot.set_visible_window(True)
-            dot.set_size_request(self.SIZE, self.SIZE)
-            dot.set_halign(Gtk.Align.START)
-            dot.set_valign(Gtk.Align.CENTER)
-            context = dot.get_style_context()
-            context.add_class("cruxx-space")
-            if index == current:
-                context.add_class("live")
-            dot.add(Gtk.Label(label=space.icon))
-            dot.set_tooltip_text(space.name)
-            dot.connect("button-press-event", self._on_press, index)
-            track_hover(dot)
-            self.pack_start(dot, False, False, 0)
-            dot.show_all()
-            self.dots.append(dot)
-
-    def _on_press(self, dot, event, index):
-        if event.button == 1:
-            self.win.switch_space(index)
-        elif event.button == 3:
-            self.win.space_menu(index, event, dot)
-        return True
+        self.dot.sync(space, current, vertical)
+        self.dot.set_visible(not buttons_on)
+        for button in self.buttons:
+            button.destroy()
+        self.buttons = []
+        if buttons_on:
+            for index, item in enumerate(spaces_list):
+                button = SpaceButton(self.win, index, item, index == current)
+                self.pack_start(button, False, False, 0)
+                self.buttons.append(button)
+        if self._seen_id is not None and self._seen_id != space.id:
+            self.strip.show_capsule(space.name)
+        self._seen_id = space.id
 
 
 class TabStrip:
@@ -377,7 +532,8 @@ class TabStrip:
         # Rows that slide shut before they go. See _remove.
         self.dying = []
         self.menu_button = menu_button
-        self.spacebar = SpaceBar(win)
+        self.spacebar = SpaceFoot(win, self)
+        self._capsule_src = 0
 
         # Left column: scrolled list, then the settings button at the bottom.
         self.pins_flow = Gtk.FlowBox()
@@ -407,6 +563,7 @@ class TabStrip:
         self.left_scroll.get_style_context().add_class("cruxx-scroll")
         self.left_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.left_scroll.add(column)
+        self.left_pager = Pager(self.left_scroll)
         self.left_foot = Gtk.Box()
         self.left_foot.set_margin_start(SIDE_PAD)
         self.left_foot.set_margin_bottom(SIDE_PAD)
@@ -414,13 +571,23 @@ class TabStrip:
         side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         side.set_size_request(SIDE_WIDTH - 1, -1)
         side.get_style_context().add_class("cruxx-sidebar")
-        side.pack_start(self.left_scroll, True, True, 0)
+        side.pack_start(self.left_pager, True, True, 0)
         side.pack_start(self.left_foot, False, False, 0)
+        # The name of a space shows for a moment over the foot, after a switch.
+        self.capsule = Gtk.Label()
+        self.capsule.get_style_context().add_class("cruxx-capsule")
+        self.capsule.set_no_show_all(True)
+        self.capsule.set_halign(Gtk.Align.START)
+        self.capsule.set_valign(Gtk.Align.END)
+        side_over = Gtk.Overlay()
+        side_over.add(side)
+        side_over.add_overlay(self.capsule)
+        side_over.set_overlay_pass_through(self.capsule, True)
         divider = Gtk.Box()
         divider.get_style_context().add_class("cruxx-divider")
         divider.set_size_request(1, -1)
         left_box = Gtk.Box()
-        left_box.pack_start(side, False, False, 0)
+        left_box.pack_start(side_over, False, False, 0)
         left_box.pack_start(divider, False, False, 0)
         # The column slides in and out when the user hides or shows it.
         self.left = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_RIGHT,
@@ -436,17 +603,27 @@ class TabStrip:
         self.top_scroll.get_style_context().add_class("cruxx-scroll")
         self.top_scroll.set_policy(Gtk.PolicyType.EXTERNAL, Gtk.PolicyType.NEVER)
         self.top_scroll.add(self.top_box)
+        self.top_pager = Pager(self.top_scroll, vertical=True)
         self.top_foot = Gtk.Box()
         self.top_foot.set_margin_end(8)
         self.top_foot.set_valign(Gtk.Align.CENTER)
         top_inner = Gtk.Box()
         top_inner.set_size_request(-1, TOP_HEIGHT)
         top_inner.get_style_context().add_class("cruxx-strip")
-        top_inner.pack_start(self.top_scroll, True, True, 0)
+        top_inner.pack_start(self.top_pager, True, True, 0)
         top_inner.pack_start(self.top_foot, False, False, 0)
+        self.top_capsule = Gtk.Label()
+        self.top_capsule.get_style_context().add_class("cruxx-capsule")
+        self.top_capsule.set_no_show_all(True)
+        self.top_capsule.set_halign(Gtk.Align.END)
+        self.top_capsule.set_valign(Gtk.Align.CENTER)
+        top_over = Gtk.Overlay()
+        top_over.add(top_inner)
+        top_over.add_overlay(self.top_capsule)
+        top_over.set_overlay_pass_through(self.top_capsule, True)
         self.top = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_DOWN,
                                 transition_duration=BAR_SLIDE_MS, reveal_child=True)
-        self.top.add(top_inner)
+        self.top.add(top_over)
         self.top_new = NewRow(win, False)
         self.top_new.set_valign(Gtk.Align.CENTER)
         self.top_new.set_halign(Gtk.Align.START)
@@ -458,10 +635,163 @@ class TabStrip:
             widget.set_no_show_all(True)
         self._apply_mode()
 
+    @property
+    def pager(self):
+        """The pager of the mode that shows now."""
+        return self.left_pager if self.mode == "left" else self.top_pager
+
+    def attach_swipe(self, swipe):
+        """Send the scroll events and the mouse buttons 8 and 9 to SWIPE.
+
+        A scrolled window eats scroll events. Connect to it directly: a handler
+        added with connect() runs before the class handler of the window.
+        """
+        for pager in (self.left_pager, self.top_pager):
+            for widget in (pager.live, pager):
+                widget.add_events(Gdk.EventMask.SMOOTH_SCROLL_MASK
+                                  | Gdk.EventMask.SCROLL_MASK)
+                widget.connect("scroll-event", swipe.on_scroll)
+            pager.connect("button-press-event", swipe.on_button)
+
+    # the pages of the other spaces, for the swipe
+    def _page_box(self, left):
+        box = Gtk.Box(orientation=(Gtk.Orientation.VERTICAL if left
+                                   else Gtk.Orientation.HORIZONTAL))
+        if left:
+            box.set_spacing(10)
+            box.set_margin_start(SIDE_PAD)
+            box.set_margin_end(SIDE_PAD)
+            box.set_margin_top(12)
+            box.set_valign(Gtk.Align.START)
+        else:
+            box.set_margin_start(8)
+            box.set_valign(Gtk.Align.CENTER)
+        return box
+
+    @staticmethod
+    def _inert(box):
+        """Wrap BOX in a layer that takes every event: a preview does nothing."""
+        layer = Gtk.EventBox()
+        layer.set_visible_window(False)
+        layer.set_above_child(True)
+        layer.add(box)
+        return layer
+
+    def build_page(self, index):
+        """Return a preview of the tabs of space INDEX, as the strip draws them."""
+        win = self.win
+        space = win.spaces[index]
+        tabs = win.shown_tabs_for(index)
+        left = self.mode == "left"
+        box = self._page_box(left)
+        pins = [t for t in tabs if t.pinned]
+        rest = [t for t in tabs if not t.pinned]
+        made = []
+        if left:
+            if pins:
+                flow = Gtk.FlowBox()
+                flow.set_selection_mode(Gtk.SelectionMode.NONE)
+                flow.set_homogeneous(True)
+                flow.set_column_spacing(PIN_GAP)
+                flow.set_row_spacing(PIN_GAP)
+                flow.set_min_children_per_line(1)
+                flow.set_max_children_per_line(
+                    (SIDE_WIDTH - 2 * SIDE_PAD + PIN_GAP) // (PIN_SIZE + PIN_GAP))
+                flow.set_halign(Gtk.Align.START)
+                flow.set_valign(Gtk.Align.START)
+                for tab in pins:
+                    tile = PinTile(win, tab, PIN_SIZE, PIN_SIZE)
+                    made.append((tile, tab is space.active))
+                    flow.add(tile)
+                box.pack_start(flow, False, False, 0)
+            rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            for tab in rest:
+                row = TabRow(win, tab, SIDE_ROW)
+                row.set_margin_bottom(ROW_GAP)
+                made.append((row, tab is space.active))
+                rows.pack_start(row, False, False, 0)
+            rows.pack_start(NewRow(win, True), False, False, 0)
+            box.pack_start(rows, False, False, 0)
+        else:
+            for tab in pins:
+                tile = PinTile(win, tab, TOP_PIN_WIDTH, ROW_HEIGHT)
+                tile.set_margin_end(ROW_GAP)
+                tile.set_valign(Gtk.Align.CENTER)
+                made.append((tile, tab is space.active))
+                box.pack_start(tile, False, False, 0)
+            for tab in rest:
+                row = TabRow(win, tab, TOP_ROW, TAB_WIDTH)
+                row.set_valign(Gtk.Align.CENTER)
+                row.set_margin_end(ROW_GAP)
+                made.append((row, tab is space.active))
+                box.pack_start(row, False, False, 0)
+            new = NewRow(win, False)
+            new.set_valign(Gtk.Align.CENTER)
+            box.pack_start(new, False, False, 0)
+        layer = self._inert(box)
+        # Show everything first. Then let each row hide what a live row hides
+        # (the mark of a blank tab), so a preview looks like the real list.
+        layer.show_all()
+        for widget, live in made:
+            widget._shown = None
+            widget.update(live)
+        return layer
+
+    def build_new_page(self):
+        """Return the page "New space": a plus mark and the words."""
+        left = self.mode == "left"
+        box = Gtk.Box(orientation=(Gtk.Orientation.VERTICAL if left
+                                   else Gtk.Orientation.HORIZONTAL), spacing=8)
+        box.set_halign(Gtk.Align.CENTER)
+        box.set_valign(Gtk.Align.CENTER if not left else Gtk.Align.START)
+        if left:
+            box.set_margin_top(80)
+        plus = Glyph("plus", 26, 16, 1.4)
+        plus.get_style_context().add_class("cruxx-newpage")
+        label = Gtk.Label(label="New space")
+        label.get_style_context().add_class("cruxx-newpage")
+        box.pack_start(plus, False, False, 0)
+        box.pack_start(label, False, False, 0)
+        layer = self._inert(box)
+        layer.show_all()
+        return layer
+
+    def set_wash(self, colour):
+        """Give the window the class of the space colour. The column wears it."""
+        context = self.win.get_style_context()
+        for index in range(1, len(spaces.COLOURS)):
+            context.remove_class("space-%d" % index)
+        colour = spaces.clean_colour(colour)
+        if colour:
+            context.add_class("space-%d" % colour)
+
+    def show_capsule(self, name):
+        """Show the name of a space for 1.4 s over the foot. Fade in and out."""
+        capsule = self.capsule if self.mode == "left" else self.top_capsule
+        capsule.set_text(name)
+        if self.mode == "left":
+            # Above the dot: the foot margin, the settings button and the gap.
+            capsule.set_margin_start(SIDE_PAD + 26 + 6)
+            capsule.set_margin_bottom(SIDE_PAD + 30)
+        else:
+            capsule.set_margin_end(8 + 26 + 4)
+        if self._capsule_src:
+            GLib.source_remove(self._capsule_src)
+        motion.fade(capsule, True)
+        self._capsule_src = GLib.timeout_add(1400, self._hide_capsule, capsule)
+
+    def _hide_capsule(self, capsule):
+        self._capsule_src = 0
+        motion.fade(capsule, False)
+        return False
+
     # mode and visibility
     def set_mode(self, mode):
         if mode == self.mode:
             return
+        swipe = getattr(self.win, "swipe", None)
+        if swipe is not None:
+            swipe.reset()
         self.mode = mode
         for entry in list(self.items.values()):
             entry.holder.destroy()

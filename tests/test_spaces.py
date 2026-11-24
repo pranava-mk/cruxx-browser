@@ -119,3 +119,73 @@ class OpsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SpaceFieldsTest(unittest.TestCase):
+    def test_new_space_defaults(self):
+        space = spaces.Space("Work")
+        self.assertEqual(space.colour, 0)
+        self.assertTrue(space.shares_sign_ins)
+        self.assertTrue(spaces.valid_id(space.id))
+        self.assertNotEqual(space.id, spaces.Space("Work").id)
+
+    def test_colour_range(self):
+        for value in (-1, 6, 99, True, "1", None, 1.0):
+            self.assertEqual(spaces.clean_colour(value), 0)
+        for value in range(6):
+            self.assertEqual(spaces.clean_colour(value), value)
+        self.assertEqual(len(spaces.COLOURS), 6)
+        self.assertEqual([c[0] for c in spaces.COLOURS],
+                         ["None", "Blue", "Green", "Orange", "Red", "Violet"])
+
+    def test_wash(self):
+        self.assertEqual(spaces.wash_strength(0, True), 0.0)
+        self.assertEqual(spaces.wash_strength(2, True), 0.11)
+        self.assertEqual(spaces.wash_strength(2, False), 0.07)
+        self.assertEqual(spaces.wash_strength(77, True), 0.0)
+        self.assertEqual(spaces.colour_hex(1), "#4285f5")
+
+    def test_id_is_safe_in_a_path(self):
+        for bad in ("", "../x", "a" * 31, "A" * 32, "g" * 32, None, 5, "a" * 32 + "/"):
+            self.assertFalse(spaces.valid_id(bad), bad)
+        self.assertTrue(spaces.valid_id("0123456789abcdef" * 2))
+
+    def test_icon_name_or_glyph(self):
+        self.assertEqual(spaces.clean_icon("folder-symbolic"), "folder-symbolic")
+        self.assertEqual(spaces.clean_icon("../x-symbolic", "Work"), ".")
+        self.assertEqual(spaces.clean_icon("Foo-symbolic", "Work"), "F")
+        self.assertEqual(spaces.clean_icon("x" * 80 + "-symbolic", "Work"), "x")
+
+    def test_icon_list_is_valid(self):
+        for _label, name in spaces.ICONS:
+            self.assertTrue(spaces.is_icon_name(name), name)
+
+    def test_migrate_old_space(self):
+        # A space of an old session used the one store: nobody is signed out.
+        out = spaces.migrate({"spaces": [{"name": "A"}, {"name": "B"}]}, keep)
+        for item in out["spaces"]:
+            self.assertTrue(item["shares_sign_ins"])
+            self.assertEqual(item["colour"], 0)
+            self.assertTrue(spaces.valid_id(item["id"]))
+        self.assertNotEqual(out["spaces"][0]["id"], out["spaces"][1]["id"])
+
+    def test_migrate_flat_session(self):
+        out = spaces.migrate({"tabs": []}, keep)
+        self.assertTrue(out["spaces"][0]["shares_sign_ins"])
+
+    def test_migrate_validates_fields(self):
+        ident = "ab" * 16
+        raw = {"spaces": [
+            {"name": "A", "id": ident, "colour": 3, "shares_sign_ins": False},
+            {"name": "B", "id": ident, "colour": 9, "shares_sign_ins": "no"},
+            {"name": "C", "id": "../../etc", "colour": True}]}
+        out = spaces.migrate(raw, keep)["spaces"]
+        self.assertEqual(out[0]["id"], ident)
+        self.assertEqual(out[0]["colour"], 3)
+        self.assertFalse(out[0]["shares_sign_ins"])
+        # A repeated id is replaced. A bad flag falls back to shared.
+        self.assertNotEqual(out[1]["id"], ident)
+        self.assertEqual(out[1]["colour"], 0)
+        self.assertTrue(out[1]["shares_sign_ins"])
+        self.assertTrue(spaces.valid_id(out[2]["id"]))
+        self.assertEqual(out[2]["colour"], 0)

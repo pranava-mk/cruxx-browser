@@ -24,7 +24,9 @@ def build_parser():
     parser.add_argument("--test-action", choices=("wall", "peek", "peek-adopt", "float",
                                                   "float-back", "settings", "pwsave",
                                                   "pwfill", "pin-putdown", "pin-home",
-                                                  "pin-everywhere"),
+                                                  "pin-everywhere", "swipe", "swipe-new",
+                                                  "swipe-back", "swipe-top", "swipe-mid",
+                                                  "space-signins", "space-look"),
                         help=argparse.SUPPRESS)
     # Write a PNG of the main window just before a test run ends.
     parser.add_argument("--test-shot", metavar="FILE", help=argparse.SUPPRESS)

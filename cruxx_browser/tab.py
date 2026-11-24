@@ -134,7 +134,7 @@ class Tab:
         settings = WebKit2.Settings()
         security.apply_settings(settings, win.opts.dev, log)
         view = WebKit2.WebView(
-            web_context=win.context(self.private),
+            web_context=win.context_for(self),
             user_content_manager=manager,
             settings=settings)
         view.set_background_color(rgba(win.colors["background"]))

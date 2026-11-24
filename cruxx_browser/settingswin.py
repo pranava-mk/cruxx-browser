@@ -130,6 +130,8 @@ class SettingsWindow(Gtk.Window):
                    "Closing a pin puts it down. It wakes on the page it was pinned at.")
         self._bool(page, "pins_everywhere", "Show pins in every space",
                    "The pins of the first space show in all spaces.")
+        self._bool(page, "space_buttons", "One button per space",
+                   "Show a button for each space at the foot, in place of the one dot.")
         self._bool(page, "keep_awake_enabled", "Offer keep-awake for sites",
                    "Shows Keep This Site Awake in the menu and the site card.")
         self._bool(page, "split_enabled", "Split View",

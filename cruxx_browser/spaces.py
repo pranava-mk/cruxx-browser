@@ -5,13 +5,49 @@ A space is a set of tabs with its own pins, split pairs and active tab.
 A split pair is two tabs that show side by side.
 """
 
+import re
+import uuid
+
 DEFAULT_NAME = "Home"
 MAX_SPACES = 9
 NAME_MAX = 40
 RATIO_MIN = 0.15
 RATIO_MAX = 0.85
 RATIO_DEFAULT = 0.5
-SESSION_VERSION = 3
+SESSION_VERSION = 4
+
+# The colours of a space (upstream Spaces.swift). Index 0 is "None": no wash.
+# Each entry is (name, red, green, blue) with 0..255 channels.
+COLOURS = (
+    ("None", 115, 120, 133),
+    ("Blue", 66, 133, 245),
+    ("Green", 51, 168, 115),
+    ("Orange", 245, 158, 51),
+    ("Red", 230, 84, 102),
+    ("Violet", 158, 102, 230),
+)
+# How much of the colour the column and the strip wear.
+WASH_DARK = 0.11
+WASH_LIGHT = 0.07
+
+# Symbolic icons for a space. Each entry is (label, icon name). The names follow
+# the upstream list. The picker shows only the names that the icon theme has.
+ICONS = (
+    ("Work", "briefcase-symbolic"), ("Office", "building-symbolic"),
+    ("Desktop", "computer-symbolic"), ("Laptop", "laptop-symbolic"),
+    ("Code", "utilities-terminal-symbolic"), ("Terminal", "terminal-symbolic"),
+    ("AI", "starred-symbolic"), ("Thinking", "weather-clear-symbolic"),
+    ("Ideas", "dialog-information-symbolic"), ("Games", "applications-games-symbolic"),
+    ("Leisure", "weather-clear-night-symbolic"), ("Cafe", "cafe-symbolic"),
+    ("Music", "audio-x-generic-symbolic"), ("Film", "video-x-generic-symbolic"),
+    ("Art", "applications-graphics-symbolic"), ("Photos", "camera-photo-symbolic"),
+    ("Home", "user-home-symbolic"), ("Reading", "accessories-dictionary-symbolic"),
+    ("Studies", "x-office-document-symbolic"), ("Shopping", "emblem-shared-symbolic"),
+    ("Travel", "airplane-mode-symbolic"), ("Sport", "applications-science-symbolic"),
+    ("Nature", "weather-few-clouds-symbolic"), ("Personal", "emblem-favorite-symbolic"),
+)
+ICON_NAME_MAX = 64
+ID_LENGTH = 32
 
 
 class Split:
@@ -36,9 +72,15 @@ class Split:
 class Space:
     """The tabs of one space. TABS holds objects with "pinned" and "private"."""
 
-    def __init__(self, name=DEFAULT_NAME, icon=""):
+    def __init__(self, name=DEFAULT_NAME, icon="", colour=0, space_id=None,
+                 shares_sign_ins=True):
         self.name = clean_name(name)
         self.icon = clean_icon(icon, self.name)
+        self.colour = clean_colour(colour)
+        # A stable name for the space. The store of its own sign-ins uses it.
+        self.id = space_id if valid_id(space_id) else new_id()
+        # True: the space uses the main web store. False: it has its own.
+        self.shares_sign_ins = bool(shares_sign_ins)
         self.tabs = []
         self.active = None
         self.splits = []
@@ -76,9 +118,53 @@ def first_glyph(text):
     return out
 
 
+_ICON_NAME = re.compile(r"[a-z0-9][a-z0-9.-]{0,%d}" % (ICON_NAME_MAX - 1))
+_ID = re.compile(r"[0-9a-f]{%d}" % ID_LENGTH)
+
+
+def new_id():
+    return uuid.uuid4().hex
+
+
+def valid_id(value):
+    """True if VALUE is a space id: 32 lower case hex digits. Safe in a path."""
+    return isinstance(value, str) and _ID.fullmatch(value) is not None
+
+
+def clean_colour(value):
+    """Return a colour index 0..5. Anything else gives 0 (none)."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return 0
+    return value if 0 <= value < len(COLOURS) else 0
+
+
+def is_icon_name(text):
+    """True if TEXT is the name of a symbolic icon (not a letter or emoji)."""
+    return (isinstance(text, str) and text.endswith("-symbolic")
+            and _ICON_NAME.fullmatch(text) is not None)
+
+
+def wash_strength(colour, dark):
+    """Return how much of the space colour the column wears. 0 for none."""
+    if clean_colour(colour) == 0:
+        return 0.0
+    return WASH_DARK if dark else WASH_LIGHT
+
+
+def colour_hex(colour):
+    """Return the colour as "#rrggbb"."""
+    _name, red, green, blue = COLOURS[clean_colour(colour)]
+    return "#%02x%02x%02x" % (red, green, blue)
+
+
 def clean_icon(text, name=""):
-    """Return one icon character. Default: first letter of NAME, upper case."""
+    """Return one icon character or a symbolic icon name.
+
+    Default: first letter of NAME, upper case.
+    """
     text = text.strip() if isinstance(text, str) else ""
+    if is_icon_name(text):
+        return text
     if text:
         return first_glyph(text)
     for ch in name or "":
@@ -121,14 +207,24 @@ def clean_splits(items, rows):
     return out
 
 
-def _clean_space(raw, clean_tabs):
+def _clean_space(raw, clean_tabs, used=None):
     rows = clean_tabs(raw.get("tabs"))
     active = raw.get("active")
     if not isinstance(active, int) or isinstance(active, bool) or not 0 <= active < len(rows):
         active = 0
     name = clean_name(raw.get("name"))
+    space_id = raw.get("id")
+    if used is None:
+        used = set()
+    if not valid_id(space_id) or space_id in used:
+        space_id = new_id()
+    used.add(space_id)
+    # An old session has no flag: its spaces used the one web store.
+    shares = raw.get("shares_sign_ins")
     return {"name": name, "icon": clean_icon(raw.get("icon"), name), "tabs": rows,
-            "active": active, "splits": clean_splits(raw.get("splits"), rows)}
+            "active": active, "splits": clean_splits(raw.get("splits"), rows),
+            "id": space_id, "colour": clean_colour(raw.get("colour")),
+            "shares_sign_ins": shares if isinstance(shares, bool) else True}
 
 
 def migrate(raw, clean_tabs):
@@ -142,7 +238,8 @@ def migrate(raw, clean_tabs):
     spaces = []
     listed = raw.get("spaces")
     if isinstance(listed, list):
-        spaces = [_clean_space(s, clean_tabs) for s in listed
+        used = set()
+        spaces = [_clean_space(s, clean_tabs, used) for s in listed
                   if isinstance(s, dict)][:MAX_SPACES]
     if not spaces:
         spaces = [_clean_space({"name": DEFAULT_NAME, "tabs": raw.get("tabs"),

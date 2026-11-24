@@ -5,6 +5,8 @@ import os
 import re
 import tomllib
 
+from . import spaces
+
 log = logging.getLogger(__name__)
 
 COLOR_KEYS = (
@@ -89,7 +91,32 @@ def css(c):
     # The column and the strip are a little off the page colour.
     values["quick"] = QUICK
     values["frame"] = "mix(%s, %s, 0.04)" % (c["background"], c["foreground"])
-    return _CSS.format(**values)
+    return _CSS.format(**values) + _space_css(values["frame"], c)
+
+
+def _space_css(frame, c):
+    """Return the CSS for the colours of the spaces.
+
+    The window carries the class "space-N" for the colour N of the current
+    space. The column and the strip then wear a little of that colour over
+    their own. N = 0 has no rule: no wash. The tint classes colour the dot.
+    """
+    dark = c.get("mode") != "light"
+    out = []
+    for index in range(1, len(spaces.COLOURS)):
+        colour = spaces.colour_hex(index)
+        strength = spaces.wash_strength(index, dark)
+        out.append(
+            ".space-{i} .cruxx-sidebar, .space-{i} .cruxx-strip "
+            "{{ background-color: mix({frame}, {colour}, {strength}); }}\n"
+            ".tint-{i} {{ color: {colour}; }}\n"
+            ".cruxx-spacedot.tint-{i}, .cruxx-spacebtn.tint-{i} "
+            "{{ background-color: alpha({colour}, 0.14); }}\n"
+            ".cruxx-spacedot.tint-{i}.hover {{ background-color: alpha({colour}, 0.24); }}\n"
+            ".cruxx-spacebtn.tint-{i}.live {{ background-color: alpha({colour}, 0.18); }}\n"
+            ".cruxx-swatch.swatch-{i} {{ background-color: {colour}; }}\n".format(
+                i=index, frame=frame, colour=colour, strength=strength))
+    return "".join(out)
 
 
 _CSS = """
@@ -120,7 +147,8 @@ menuitem {{ border-radius: 6px; padding: 5px 10px; }}
 menuitem:hover {{ background-color: {wash}; }}
 
 /* Column and strip */
-.cruxx-sidebar, .cruxx-strip {{ background-color: {frame}; }}
+.cruxx-sidebar, .cruxx-strip {{ background-color: {frame};
+  transition: background-color {quick}; }}
 .cruxx-divider {{ background-color: {hairline}; min-width: 1px; min-height: 1px; }}
 .cruxx-row, .cruxx-pin, .cruxx-new, .cruxx-door {{
   border-radius: 9px; background-color: transparent;
@@ -158,12 +186,24 @@ paned.cruxx-split > separator {{ background-color: {hairline}; min-width: 5px; m
 .cruxx-row.paired {{ border-left: 3px solid {hairline}; border-radius: 3px 9px 9px 3px; }}
 .cruxx-row.paired.live {{ border-left-color: {accent}; }}
 .cruxx-dropzone {{ background-color: alpha({accent}, 0.10); border: 2px dashed {accent}; }}
-.cruxx-space {{ border-radius: 50%; background-color: {tile}; color: {muted_ink};
-  font-size: 10px; font-weight: 500;
-  transition: background-color {quick}, color {quick}; }}
-.cruxx-space label {{ font-size: 10px; }}
-.cruxx-space.hover {{ background-color: {hover}; color: alpha({foreground}, 0.7); }}
-.cruxx-space.live {{ background-color: {pin_live}; color: {foreground}; }}
+.cruxx-spacedot, .cruxx-spacebtn {{ border-radius: 8px; background-color: transparent;
+  color: {muted_ink}; transition: background-color {quick}, color {quick}; }}
+.cruxx-spacedot.hover, .cruxx-spacebtn.hover {{ background-color: {hover};
+  color: alpha({foreground}, 0.7); }}
+.cruxx-spacebtn {{ color: {muted_ink}; }}
+.cruxx-spacebtn.live {{ background-color: {wash}; color: {foreground}; }}
+.cruxx-spacedot label, .cruxx-spacebtn label {{ font-size: 12px; font-weight: 500; }}
+.cruxx-capsule {{ background-color: {background}; border: 1px solid {hairline};
+  border-radius: 999px; padding: 5px 9px; font-size: 11.5px; font-weight: 500;
+  color: {foreground}; box-shadow: 0 3px 10px alpha(black, 0.10); }}
+.cruxx-newpage {{ color: {faint_ink}; font-size: 12.5px; }}
+.cruxx-swatch {{ min-width: 20px; min-height: 20px; border-radius: 50%;
+  border: 2px solid transparent; }}
+.cruxx-swatch.swatch-0 {{ background-color: {tile}; border-color: {hairline}; }}
+.cruxx-swatch.picked {{ border-color: {foreground}; }}
+.cruxx-iconpick {{ border-radius: 8px; padding: 0; min-width: 28px; min-height: 28px;
+  color: {muted_ink}; }}
+.cruxx-iconpick.picked {{ background-color: {wash}; color: {foreground}; }}
 
 /* Floating things */
 .cruxx-scrim {{ background-color: alpha({background}, 0.74); }}

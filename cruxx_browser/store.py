@@ -7,6 +7,7 @@ This module does not import Gtk or WebKit.
 import json
 import logging
 import os
+import shutil
 import tempfile
 import time
 import urllib.parse
@@ -33,6 +34,7 @@ DEFAULT_SETTINGS = {
     "reduce_motion": False,
     "pins_go_home": True,
     "pins_everywhere": False,
+    "space_buttons": False,
     "restore_session": True,
     "zoom_by_host": {},
     "wall": dict(wall.DEFAULT_WALL),
@@ -46,7 +48,8 @@ SLEEP_CHOICES = (0, 15, 30, 60, 120)
 PEEK_MODIFIERS = ("alt", "shift", "off")
 BOOL_OPTIONS = ("shield_enabled", "restore_session", "sleep_pinned",
                 "keep_awake_enabled", "split_enabled", "passwords_enabled",
-                "reduce_motion", "pins_go_home", "pins_everywhere")
+                "reduce_motion", "pins_go_home", "pins_everywhere",
+                "space_buttons")
 NEVER_MAX = 500
 ZOOM_MIN = 0.3
 ZOOM_MAX = 5.0
@@ -138,6 +141,55 @@ def make_private_dir(path):
     """Create PATH and its parents. The leaf gets mode 0700."""
     os.makedirs(path, mode=0o700, exist_ok=True)
     os.chmod(path, 0o700)
+
+
+def space_store_dirs(space_id):
+    """Return (data, cache) directories of the own sign-ins of a space.
+
+    Raise ValueError if SPACE_ID is not a space id. An id is hex only, so it
+    cannot reach outside the directory "spaces".
+    """
+    if not spaces.valid_id(space_id):
+        raise ValueError("bad space id")
+    return (os.path.join(data_dir(), "web", "spaces", space_id),
+            os.path.join(cache_dir(), "web", "spaces", space_id))
+
+
+def _inside(path, root, base):
+    """True if PATH lies under ROOT, and ROOT is "web/spaces" under BASE.
+
+    All three are compared by real path. A link in "web" or "spaces" that
+    leads away from BASE makes the answer False.
+    """
+    expected = os.path.join(os.path.realpath(base), "web", "spaces")
+    root = os.path.realpath(root)
+    return root == expected and os.path.realpath(path).startswith(root + os.sep)
+
+
+def remove_space_store(space_id):
+    """Delete the own web data and cache of a space. Return the paths removed.
+
+    A path goes only if it is a real directory (not a link) that lies under
+    our own "web/spaces" directory. A link or a stray path stays untouched.
+    """
+    removed = []
+    roots = (os.path.join(data_dir(), "web", "spaces"),
+             os.path.join(cache_dir(), "web", "spaces"))
+    bases = (data_dir(), cache_dir())
+    for path, root, base in zip(space_store_dirs(space_id), roots, bases):
+        if os.path.islink(path) or not os.path.isdir(path):
+            if os.path.islink(path):
+                log.warning("space store is a link, not removed")
+            continue
+        if not _inside(path, root, base):
+            log.warning("space store is outside its directory, not removed")
+            continue
+        try:
+            shutil.rmtree(path)
+            removed.append(path)
+        except OSError as exc:
+            log.warning("space store removal failed: %s", exc)
+    return removed
 
 
 def write_json_atomic(path, obj):
@@ -275,7 +327,7 @@ class Store:
         out["password_never"] = clean_never(raw.get("password_never"))
         for key in ("sleep_pinned", "keep_awake_enabled", "split_enabled",
                     "restore_session", "passwords_enabled", "reduce_motion",
-                    "pins_go_home", "pins_everywhere"):
+                    "pins_go_home", "pins_everywhere", "space_buttons"):
             if isinstance(raw.get(key), bool):
                 out[key] = raw[key]
         out["wall"] = wall.clean_wall(raw.get("wall"))
@@ -498,11 +550,13 @@ class Store:
 
     def save_session(self, tabs, active, side, space_rows=None, current=0):
         """Write the session. SPACE_ROWS is a list of space dicts (name, icon,
-        tabs, active, splits). Without it, TABS and ACTIVE make the space "Home".
+        colour, id, shares_sign_ins, tabs, active, splits). Without it, TABS and
+        ACTIVE make the space "Home".
         """
         if space_rows is None:
             space_rows = [{"name": spaces.DEFAULT_NAME, "icon": "H", "tabs": tabs,
-                           "active": active, "splits": []}]
+                           "active": active, "splits": [], "id": spaces.new_id(),
+                           "colour": 0, "shares_sign_ins": True}]
         self._write(self._p("session.json"),
                           {"version": spaces.SESSION_VERSION, "side": side,
                            "current": current, "spaces": space_rows})
