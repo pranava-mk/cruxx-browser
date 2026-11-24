@@ -17,6 +17,9 @@ APP_ID = "dev.cruxx.Browser"
 # Wayland app_id. It must be the same as the desktop file name and
 # StartupWMClass. Omarchy finds the window with this name.
 WM_CLASS = "cruxx-browser"
+# Test runs use their own app_id. A Hyprland rule can then keep test windows
+# away from the user's work (see bin/test-window-rule).
+TEST_WM_CLASS = "cruxx-browser-test"
 TEST_TIMEOUT_S = 25
 
 
@@ -35,7 +38,7 @@ class CruxxApp(Gtk.Application):
         self._acted = False
         GLib.set_application_name("cruxx browser")
         # GTK3 sets the Wayland app_id from the program name.
-        GLib.set_prgname(WM_CLASS)
+        GLib.set_prgname(WM_CLASS if unique else TEST_WM_CLASS)
         # Quit cleanly on a stop signal (for example at log out), so the
         # session and history are saved.
         for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):

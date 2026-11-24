@@ -77,12 +77,17 @@ INK_STEPS = {
 }
 
 
+# The quick fade of the design: 140 ms, ease-out. See motion.py.
+QUICK = "140ms ease-out"
+
+
 def css(c):
     """Return GTK CSS for colour dict C. All values are validated."""
     values = dict(c)
     for name, alpha in INK_STEPS.items():
         values[name] = "alpha(%s, %s)" % (c["foreground"], alpha)
     # The column and the strip are a little off the page colour.
+    values["quick"] = QUICK
     values["frame"] = "mix(%s, %s, 0.04)" % (c["background"], c["foreground"])
     return _CSS.format(**values)
 
@@ -118,7 +123,9 @@ menuitem:hover {{ background-color: {wash}; }}
 .cruxx-sidebar, .cruxx-strip {{ background-color: {frame}; }}
 .cruxx-divider {{ background-color: {hairline}; min-width: 1px; min-height: 1px; }}
 .cruxx-row, .cruxx-pin, .cruxx-new, .cruxx-door {{
-  border-radius: 9px; background-color: transparent; }}
+  border-radius: 9px; background-color: transparent;
+  transition: background-color {quick}, color {quick}; }}
+.cruxx-row label, .cruxx-new label {{ transition: color {quick}; }}
 .cruxx-row label, .cruxx-new label {{ font-size: 12.5px; color: {muted_ink}; }}
 .cruxx-row.hover {{ background-color: {hover}; }}
 .cruxx-row.hover label {{ color: alpha({foreground}, 0.7); }}
@@ -133,10 +140,14 @@ menuitem:hover {{ background-color: {wash}; }}
 .cruxx-new.hover {{ background-color: {hover}; color: alpha({foreground}, 0.7); }}
 .cruxx-new.hover label {{ color: alpha({foreground}, 0.7); }}
 .cruxx-mark {{ color: {foreground}; }}
-.cruxx-close {{ color: {muted_ink}; background-color: alpha({foreground}, 0.07); border-radius: 50%; }}
+.cruxx-close {{ color: {muted_ink}; background-color: alpha({foreground}, 0.07); border-radius: 50%;
+  opacity: 0; transition: opacity {quick}, background-color {quick}, color {quick}; }}
+.cruxx-row.hover .cruxx-close {{ opacity: 1; }}
 .cruxx-door {{ color: {muted_ink}; padding: 0; border: none; min-width: 26px;
   min-height: 26px; border-radius: 8px; }}
 .cruxx-door:hover, .cruxx-door:checked {{ background-color: {hover}; color: alpha({foreground}, 0.7); }}
+/* Pinned tiles lie flush with the rows. */
+flowboxchild {{ padding: 0; margin: 0; border-radius: 9px; }}
 scrolledwindow.cruxx-scroll, scrolledwindow.cruxx-scroll viewport {{ background-color: transparent; }}
 .cruxx-scroll undershoot, .cruxx-scroll overshoot {{ background: none; }}
 
@@ -148,7 +159,8 @@ paned.cruxx-split > separator {{ background-color: {hairline}; min-width: 5px; m
 .cruxx-row.paired.live {{ border-left-color: {accent}; }}
 .cruxx-dropzone {{ background-color: alpha({accent}, 0.10); border: 2px dashed {accent}; }}
 .cruxx-space {{ border-radius: 50%; background-color: {tile}; color: {muted_ink};
-  font-size: 10px; font-weight: 500; }}
+  font-size: 10px; font-weight: 500;
+  transition: background-color {quick}, color {quick}; }}
 .cruxx-space label {{ font-size: 10px; }}
 .cruxx-space.hover {{ background-color: {hover}; color: alpha({foreground}, 0.7); }}
 .cruxx-space.live {{ background-color: {pin_live}; color: {foreground}; }}
@@ -169,7 +181,8 @@ paned.cruxx-split > separator {{ background-color: {hairline}; min-width: 5px; m
 .cruxx-card entry, .cruxx-field entry {{ background: none; border: none; box-shadow: none;
   padding: 0; min-height: 22px; font-size: 15.5px; color: {foreground}; caret-color: {foreground}; }}
 .cruxx-field entry:focus {{ border: none; box-shadow: none; }}
-.cruxx-offer {{ border-radius: 9px; background-color: transparent; }}
+.cruxx-offer {{ border-radius: 9px; background-color: transparent;
+  transition: background-color {quick}; }}
 .cruxx-offer.hover {{ background-color: {hover}; }}
 .cruxx-offer.picked {{ background-color: {wash}; }}
 .cruxx-offer .cruxx-key {{ font-size: 13px; color: {foreground}; }}
@@ -187,7 +200,8 @@ paned.cruxx-split > separator {{ background-color: {hairline}; min-width: 5px; m
 .cruxx-find .cruxx-count {{ font-size: 10px; font-weight: 500; color: {muted_ink}; }}
 .cruxx-find.missed .cruxx-count {{ color: {red}; }}
 .cruxx-find button {{ padding: 0; min-width: 24px; min-height: 24px; border: none;
-  border-radius: 12px; color: {muted_ink}; }}
+  border-radius: 12px; color: {muted_ink};
+  transition: background-color {quick}, color {quick}; }}
 .cruxx-settings {{ background-color: {background}; }}
 .cruxx-nav {{ background-color: transparent; padding: 14px 8px; }}
 .cruxx-nav row {{ border-radius: 9px; padding: 6px 12px; background-color: transparent;
@@ -210,6 +224,9 @@ paned.cruxx-split > separator {{ background-color: {hairline}; min-width: 5px; m
 switch {{ background-color: {wash}; border: 1px solid {hairline}; color: {foreground}; }}
 switch:checked {{ background-color: {accent}; }}
 switch slider {{ background-color: {foreground}; border: none; }}
+
+/* Reduced motion: the window gets the class "reduced". No transition then. */
+window.reduced, window.reduced * {{ transition: none; }}
 """
 
 

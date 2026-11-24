@@ -11,6 +11,7 @@ gi.require_version("Gdk", "3.0")
 gi.require_version("Pango", "1.0")
 from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
 
+from . import motion  # noqa: E402
 from .widgets import Glyph, Mark, letter_for, track_hover  # noqa: E402
 
 SIDE_WIDTH = 232
@@ -19,6 +20,9 @@ ROW_HEIGHT = 28
 ROW_GAP = 2
 PIN_SIZE = 34
 PIN_GAP = 4
+# Times of the slides, in ms. See motion.py.
+ROW_SLIDE_MS = 160
+BAR_SLIDE_MS = 200
 TOP_HEIGHT = 36
 TAB_WIDTH = 186
 TOP_PIN_WIDTH = 30
@@ -99,7 +103,6 @@ class TabRow(Gtk.EventBox):
         self.close.set_valign(Gtk.Align.CENTER)
         self.close.add(Glyph("close", 15, 5, 1.3))
         self.close.get_style_context().add_class("cruxx-close")
-        self.close.set_opacity(0)
         self.close.connect("button-press-event", self._on_close_press)
         box.pack_start(self.mark, False, False, 0)
         box.pack_start(self.label, True, True, 0)
@@ -111,14 +114,11 @@ class TabRow(Gtk.EventBox):
         box.pack_end(self.float_mark, False, False, 0)
         self.add(box)
         self.connect("button-press-event", self._on_press)
-        track_hover(self, self._hover)
+        track_hover(self)
         self.close.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
         self._shown = None
         self.show_all()
         self.update(False)
-
-    def _hover(self, on):
-        self.close.set_opacity(1 if on else 0)
 
     def _on_close_press(self, _w, event):
         if event.button == 1:
@@ -364,6 +364,8 @@ class TabStrip:
         self.mode = "left"
         self.visible = True
         self.items = {}
+        # Rows that slide shut before they go. See _remove.
+        self.dying = []
         self.menu_button = menu_button
         self.spacebar = SpaceBar(win)
 
@@ -380,7 +382,8 @@ class TabStrip:
         self.pins_flow.set_valign(Gtk.Align.START)
         self.pins_flow.set_no_show_all(True)
         make_dest(self.pins_flow, win, True, None, horizontal=True)
-        self.rows_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=ROW_GAP)
+        # The gap lies in the margin of each row. A row that slides shut takes it along.
+        self.rows_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         make_dest(self.rows_box, win, False, None)
         self.side_new = NewRow(win, True)
         column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
@@ -406,12 +409,16 @@ class TabStrip:
         divider = Gtk.Box()
         divider.get_style_context().add_class("cruxx-divider")
         divider.set_size_request(1, -1)
-        self.left = Gtk.Box()
-        self.left.pack_start(side, False, False, 0)
-        self.left.pack_start(divider, False, False, 0)
+        left_box = Gtk.Box()
+        left_box.pack_start(side, False, False, 0)
+        left_box.pack_start(divider, False, False, 0)
+        # The column slides in and out when the user hides or shows it.
+        self.left = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_RIGHT,
+                                 transition_duration=BAR_SLIDE_MS, reveal_child=True)
+        self.left.add(left_box)
 
         # Top strip: one scrolled row, then the settings button.
-        self.top_box = Gtk.Box(spacing=ROW_GAP)
+        self.top_box = Gtk.Box()
         self.top_box.set_margin_start(8)
         make_dest(self.top_box, win, False, None, horizontal=True)
         self.top_box.set_valign(Gtk.Align.CENTER)
@@ -422,11 +429,14 @@ class TabStrip:
         self.top_foot = Gtk.Box()
         self.top_foot.set_margin_end(8)
         self.top_foot.set_valign(Gtk.Align.CENTER)
-        self.top = Gtk.Box()
-        self.top.set_size_request(-1, TOP_HEIGHT)
-        self.top.get_style_context().add_class("cruxx-strip")
-        self.top.pack_start(self.top_scroll, True, True, 0)
-        self.top.pack_start(self.top_foot, False, False, 0)
+        top_inner = Gtk.Box()
+        top_inner.set_size_request(-1, TOP_HEIGHT)
+        top_inner.get_style_context().add_class("cruxx-strip")
+        top_inner.pack_start(self.top_scroll, True, True, 0)
+        top_inner.pack_start(self.top_foot, False, False, 0)
+        self.top = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_DOWN,
+                                transition_duration=BAR_SLIDE_MS, reveal_child=True)
+        self.top.add(top_inner)
         self.top_new = NewRow(win, False)
         self.top_new.set_valign(Gtk.Align.CENTER)
         self.top_new.set_halign(Gtk.Align.START)
@@ -444,18 +454,30 @@ class TabStrip:
             return
         self.mode = mode
         for entry in list(self.items.values()):
-            entry.destroy()
+            entry.holder.destroy()
+        for slot in self.dying:
+            slot.destroy()
         self.items.clear()
+        self.dying.clear()
         self._apply_mode()
 
     def set_visible(self, visible):
+        animate = visible != self.visible
         self.visible = visible
-        self._apply_mode()
+        self._apply_mode(animate)
 
-    def _apply_mode(self):
+    @staticmethod
+    def _slide(revealer, on, animate):
+        """Open or close REVEALER. Slide only if ANIMATE is true."""
+        revealer.set_transition_duration(motion.ms(BAR_SLIDE_MS) if animate else 0)
+        revealer.set_reveal_child(on)
+
+    def _apply_mode(self, animate=False):
         left = self.mode == "left"
-        self.left.set_visible(left and self.visible)
-        self.top.set_visible((not left) and self.visible)
+        self.left.set_visible(left)
+        self.top.set_visible(not left)
+        self._slide(self.left, self.visible, animate and left)
+        self._slide(self.top, self.visible, animate and not left)
         foot = self.left_foot if left else self.top_foot
         button = self.menu_button
         for widget in (button, self.spacebar):
@@ -477,36 +499,90 @@ class TabStrip:
             self.pins_flow.set_visible(bool(self.pins_flow.get_children()))
 
     # content
-    def sync(self, tabs, active):
-        """Make the rows match TABS. Reuse the widgets that exist."""
+    def sync(self, tabs, active, animate=False):
+        """Make the rows match TABS. Reuse the widgets that exist.
+
+        If ANIMATE is true, a new row slides open and a closed row slides shut.
+        """
         left = self.mode == "left"
         for tab in list(self.items):
-            if tab not in tabs or self.items[tab].pin_state != tab.pinned:
-                self.items.pop(tab).destroy()
-        pins, rest = [], []
+            row = self.items[tab]
+            if tab not in tabs or row.pin_state != tab.pinned:
+                del self.items[tab]
+                self._remove(row, animate and tab not in tabs)
+        pins, rest, fresh = [], [], []
         for tab in tabs:
             if tab not in self.items:
                 if tab.pinned:
                     widget = (PinTile(self.win, tab, PIN_SIZE, PIN_SIZE) if left
                               else PinTile(self.win, tab, TOP_PIN_WIDTH, ROW_HEIGHT))
-                elif left:
-                    widget = TabRow(self.win, tab, SIDE_ROW)
+                    widget.holder = widget
                 else:
-                    widget = TabRow(self.win, tab, TOP_ROW, TAB_WIDTH)
-                widget.pin_state = tab.pinned
+                    widget = (TabRow(self.win, tab, SIDE_ROW) if left
+                              else TabRow(self.win, tab, TOP_ROW, TAB_WIDTH))
+                    widget.holder = self._make_slot(widget, left, animate)
+                    if animate:
+                        fresh.append(widget.holder)
                 if not left:
                     widget.set_valign(Gtk.Align.CENTER)
+                    widget.set_margin_end(ROW_GAP)
+                elif not tab.pinned:
+                    widget.set_margin_bottom(ROW_GAP)
+                widget.pin_state = tab.pinned
                 self.items[tab] = widget
             (pins if tab.pinned else rest).append(self.items[tab])
         if left:
             self._place_flow(pins)
-            self._place_box(self.rows_box, rest + [self.side_new])
+            self._place_box(self.rows_box, [w.holder for w in rest] + [self.side_new])
             self.pins_flow.set_visible(bool(pins))
         else:
-            self._place_box(self.top_box, pins + rest + [self.top_new])
+            self._place_box(self.top_box, [w.holder for w in pins + rest] + [self.top_new])
+        for slot in fresh:
+            GLib.idle_add(self._open_slot, slot)
         self.update_all(active)
 
+    def _make_slot(self, row, left, closed):
+        """Put ROW in a revealer. It starts shut if CLOSED is true."""
+        slot = Gtk.Revealer(
+            transition_type=(Gtk.RevealerTransitionType.SLIDE_DOWN if left
+                             else Gtk.RevealerTransitionType.SLIDE_RIGHT),
+            transition_duration=0, reveal_child=not closed)
+        slot.add(row)
+        slot.show()
+        return slot
+
+    def _open_slot(self, slot):
+        """Slide a new row open. Do nothing if the row went already."""
+        if slot in self.dying or slot.get_parent() is None:
+            return False
+        slot.set_transition_duration(motion.ms(ROW_SLIDE_MS))
+        slot.set_reveal_child(True)
+        return False
+
+    def _remove(self, row, slide):
+        """Remove ROW. If SLIDE is true and it shows, slide it shut first."""
+        holder = row.holder
+        if holder is row or not slide or not holder.get_mapped() or not motion.ms(ROW_SLIDE_MS):
+            holder.destroy()
+            return
+        self.dying.append(holder)
+        holder.set_sensitive(False)
+        holder.connect("notify::child-revealed", self._on_shut)
+        holder.set_transition_duration(motion.ms(ROW_SLIDE_MS))
+        holder.set_reveal_child(False)
+
+    def _on_shut(self, slot, _pspec):
+        if not slot.get_child_revealed():
+            if slot in self.dying:
+                self.dying.remove(slot)
+            slot.destroy()
+
     def _place_box(self, box, widgets):
+        widgets = list(widgets)
+        # A row that slides shut keeps its place until it is gone.
+        old = box.get_children()
+        for slot in sorted((d for d in self.dying if d in old), key=old.index):
+            widgets.insert(sum(1 for child in old[:old.index(slot)] if child in widgets), slot)
         for index, widget in enumerate(widgets):
             if widget.get_parent() is not box:
                 box.pack_start(widget, False, False, 0)
@@ -522,7 +598,9 @@ class TabStrip:
             return
         for child in self.pins_flow.get_children():
             inner = child.get_child()
-            child.remove(inner)
+            # A destroyed tile leaves an empty child. Remove that too.
+            if inner is not None:
+                child.remove(inner)
             self.pins_flow.remove(child)
         for widget in wanted:
             self.pins_flow.add(widget)
@@ -544,6 +622,7 @@ class TabStrip:
 
     def _reveal(self, widget):
         scroll = self.left_scroll if self.mode == "left" else self.top_scroll
+        widget = widget.holder
         alloc = widget.get_allocation()
         if self.mode == "left":
             if widget.get_parent() is self.rows_box:

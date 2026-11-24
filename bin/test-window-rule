@@ -1,0 +1,8 @@
+#!/bin/sh
+# Send cruxx browser test windows to workspace 2, with no focus.
+# The rule lives until Hyprland reloads its config. Run it again after that.
+# Test runs set the app_id "cruxx-browser-test" (see cruxx_browser/app.py).
+set -eu
+WS="${1:-2}"
+case "$WS" in *[!0-9]*|'') echo "usage: $0 [workspace-number]" >&2; exit 2;; esac
+exec hyprctl eval "hl.window_rule({ name = \"cruxx-test-silent\", match = { class = \"^cruxx-browser-test\$\" }, workspace = \"$WS silent\", no_initial_focus = true })"

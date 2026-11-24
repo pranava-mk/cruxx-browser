@@ -28,6 +28,13 @@ class OptionTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             store.check_option("unknown", True)
 
+    def test_reduce_motion(self):
+        self.assertIs(store.DEFAULT_SETTINGS["reduce_motion"], False)
+        self.assertIs(store.check_option("reduce_motion", True), True)
+        for bad in (1, "yes", None):
+            with self.assertRaises(ValueError):
+                store.check_option("reduce_motion", bad)
+
     def test_clean_zoom(self):
         self.assertEqual(store.clean_zoom(1.1000001), 1.1)
         self.assertEqual(store.clean_zoom(99), store.ZOOM_MAX)

@@ -112,6 +112,9 @@ class SettingsWindow(Gtk.Window):
                    "Open the tabs of the last session at start.")
         self._add(page, row("Tabs side", choice(
             [("left", "Left"), ("top", "Top")], self.win.side, self.win.set_side)))
+        self._bool(page, "reduce_motion", "Reduce animations",
+                   "Show changes at once, with no slides or fades. "
+                   "The system setting for animations also turns them off.")
 
     def _page_tabs(self, page):
         current = self._opt("sleep_after_min")

@@ -30,6 +30,7 @@ DEFAULT_SETTINGS = {
     "keep_awake_enabled": False,
     "keep_awake_hosts": [],
     "split_enabled": False,
+    "reduce_motion": False,
     "restore_session": True,
     "zoom_by_host": {},
     "wall": dict(wall.DEFAULT_WALL),
@@ -42,7 +43,8 @@ ENGINES = ("duckduckgo", "google", "brave", "startpage", "kagi")
 SLEEP_CHOICES = (0, 15, 30, 60, 120)
 PEEK_MODIFIERS = ("alt", "shift", "off")
 BOOL_OPTIONS = ("shield_enabled", "restore_session", "sleep_pinned",
-                "keep_awake_enabled", "split_enabled", "passwords_enabled")
+                "keep_awake_enabled", "split_enabled", "passwords_enabled",
+                "reduce_motion")
 NEVER_MAX = 500
 ZOOM_MIN = 0.3
 ZOOM_MAX = 5.0
@@ -269,7 +271,7 @@ class Store:
             out["shield_paused_hosts"] = [h for h in hosts if isinstance(h, str)]
         out["password_never"] = clean_never(raw.get("password_never"))
         for key in ("sleep_pinned", "keep_awake_enabled", "split_enabled",
-                    "restore_session", "passwords_enabled"):
+                    "restore_session", "passwords_enabled", "reduce_motion"):
             if isinstance(raw.get(key), bool):
                 out[key] = raw[key]
         out["wall"] = wall.clean_wall(raw.get("wall"))

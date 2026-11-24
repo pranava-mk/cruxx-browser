@@ -13,7 +13,7 @@ gi.require_version("Gdk", "3.0")
 gi.require_version("Pango", "1.0")
 from gi.repository import Gdk, Gtk, Pango  # noqa: E402
 
-from . import omnibox, store  # noqa: E402
+from . import motion, omnibox, store  # noqa: E402
 from .widgets import Glyph, Mark, letter_for, track_hover  # noqa: E402
 
 FIELD_WIDTH = 560
@@ -84,6 +84,7 @@ class Prompt:
         self.rows = []
         self.picked = 0
         self._quiet = False
+        self._open = False
         self.entry = Gtk.Entry(hexpand=True)
         self.entry.set_has_frame(False)
         self.entry.connect("changed", self._on_changed)
@@ -116,7 +117,7 @@ class Prompt:
         self.field.show_all()
 
     def is_open(self):
-        return self.card.get_visible()
+        return self._open
 
     # showing
     def open(self, text="", select=True):
@@ -127,7 +128,8 @@ class Prompt:
         self.field.get_style_context().remove_class("refused")
         self._clear()
         self.hint.set_visible(not text)
-        self.card.show()
+        self._open = True
+        motion.fade(self.card, True)
         self.entry.grab_focus()
         if select:
             self.entry.select_region(0, -1)
@@ -137,7 +139,8 @@ class Prompt:
             self._refill()
 
     def close(self):
-        self.card.hide()
+        self._open = False
+        motion.fade(self.card, False)
         self._clear()
 
     def _clear(self):
@@ -164,7 +167,7 @@ class Prompt:
 
     def _refill(self):
         self._clear()
-        if not self.card.get_visible():
+        if not self._open:
             return
         for offer in self.offers(self.entry.get_text()):
             row = OfferRow(offer, lambda r: self.take(r.offer))

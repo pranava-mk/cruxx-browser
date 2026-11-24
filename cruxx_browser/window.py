@@ -11,8 +11,8 @@ gi.require_version("Gdk", "3.0")
 gi.require_version("WebKit2", "4.1")
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango, WebKit2  # noqa: E402
 
-from . import (cleanlink, floatvideo, memory, omnibox, reorder, security,  # noqa: E402
-               shortcuts, sleep, spaces, store, theme)
+from . import (cleanlink, floatvideo, memory, motion, omnibox, reorder,  # noqa: E402
+               security, shortcuts, sleep, spaces, store, theme)
 from . import passwords as passwords_mod  # noqa: E402
 from .addressbar import (FIELD_HEIGHT, FIELD_WIDTH, LIFT, AddressPrompt,  # noqa: E402
                          SwitcherPrompt)
@@ -24,6 +24,8 @@ from .widgets import Glyph  # noqa: E402
 log = logging.getLogger(__name__)
 CLOSED_CAP = 25
 STATUS_HIDE_MS = 120
+STATUS_FADE_S = 0.12
+PANEL_SLIDE_MS = 190
 ZOOM_STEP = 0.1
 TOAST_MS = 2200
 HYPR_DELAY_MS = 300
@@ -139,6 +141,7 @@ class Panel(Gtk.Revealer):
             self.close()
             return
         self.mode = mode
+        self.set_transition_duration(motion.ms(PANEL_SLIDE_MS))
         self.title.set_text(mode.capitalize())
         self.clear.set_visible(mode == "history")
         self.search.set_text("")
@@ -147,6 +150,7 @@ class Panel(Gtk.Revealer):
         self.search.grab_focus()
 
     def close(self):
+        self.set_transition_duration(motion.ms(PANEL_SLIDE_MS))
         self.set_reveal_child(False)
 
     def is_open(self):
@@ -274,8 +278,14 @@ class Window(Gtk.ApplicationWindow):
         self.peek = None
         self.floats = {}
         self._toast_src = 0
+        self._animate = False
+        self._no_anim = False
+        self._find_open = False
         self.colors = theme.load()
         self._apply_theme()
+        self.apply_motion()
+        Gtk.Settings.get_default().connect(
+            "notify::gtk-enable-animations", lambda *_: self.apply_motion())
         self._theme_watcher = theme.Watcher(self._on_theme_changed)
         self.persistent_ctx = create_persistent_context()
         self.ephemeral_ctx = create_ephemeral_context()
@@ -511,7 +521,20 @@ class Window(Gtk.ApplicationWindow):
             self.refresh()
         elif key == "wall":
             self.apply_wall()
+        elif key == "reduce_motion":
+            self.apply_motion()
         return True
+
+    def apply_motion(self):
+        """Read the reduce-motion switches. Mark the windows with the CSS class."""
+        motion.set_reduce(self.store.settings["reduce_motion"])
+        on = motion.reduced()
+        windows = [self]
+        if self._settings_win is not None:
+            windows.append(self._settings_win)
+        for window in windows:
+            context = window.get_style_context()
+            (context.add_class if on else context.remove_class)("reduced")
 
     def set_side(self, side):
         if side in ("left", "top") and side != self.side:
@@ -524,6 +547,7 @@ class Window(Gtk.ApplicationWindow):
         from .settingswin import SettingsWindow
         if getattr(self, "_settings_win", None) is None:
             self._settings_win = SettingsWindow(self)
+            self.apply_motion()
             self._settings_win.connect(
                 "destroy", lambda *_: setattr(self, "_settings_win", None))
         self._settings_win.show_section(section)
@@ -933,10 +957,16 @@ class Window(Gtk.ApplicationWindow):
             tab.last_active = now
         self.space_index = index
         space = self.space
-        if not space.tabs:
-            self.open_tab()
-        else:
-            self.select_tab(space.active if space.active in space.tabs else space.tabs[0])
+        # A space switch changes the whole list at once. No row slides.
+        self._no_anim = True
+        try:
+            if not space.tabs:
+                self.open_tab()
+            else:
+                self.select_tab(space.active if space.active in space.tabs else space.tabs[0])
+        finally:
+            self._no_anim = False
+        self._animate = False
         self.refresh()
         self.schedule_save()
 
@@ -1060,14 +1090,14 @@ class Window(Gtk.ApplicationWindow):
     def toast(self, text):
         """Show a short note over the page for a moment."""
         self.toast_label.set_text(text)
-        self.toast_label.show()
+        motion.fade(self.toast_label, True)
         if self._toast_src:
             GLib.source_remove(self._toast_src)
         self._toast_src = GLib.timeout_add(TOAST_MS, self._hide_toast)
 
     def _hide_toast(self):
         self._toast_src = 0
-        self.toast_label.hide()
+        motion.fade(self.toast_label, False)
         return False
 
     # peek: a link in a floating card
@@ -1364,7 +1394,8 @@ class Window(Gtk.ApplicationWindow):
         return False
 
     def _sync_strip(self):
-        self.strip.sync(self.tabs, self.active)
+        animate, self._animate = self._animate, False
+        self.strip.sync(self.tabs, self.active, animate)
         self.strip.spacebar.sync(self.spaces, self.space_index)
         self._set_title()
 
@@ -1390,6 +1421,7 @@ class Window(Gtk.ApplicationWindow):
         if clean and url:
             url = cleanlink.clean_link(url)
         tab = Tab(self, url, title, pinned, private)
+        self._animate = not self._no_anim
         self.tabs.append(tab)
         self._sort_tabs()
         if background:
@@ -1444,6 +1476,7 @@ class Window(Gtk.ApplicationWindow):
             self._drop_split(split)
         self.tabs.remove(tab)
         self._destroy_view(tab)
+        self._animate = not self._no_anim
         if not self.tabs:
             self.open_tab()
         elif tab is self.active:
@@ -1518,19 +1551,19 @@ class Window(Gtk.ApplicationWindow):
         self.switcher.close()
         text = omnibox.editable(tab.url) if tab.url != "about:blank" else ""
         # Over a page the page is dimmed. An empty tab has no cover.
-        self.scrim.set_visible(bool(text))
+        motion.fade(self.scrim, bool(text))
         self.prompt.open(text)
 
     def open_switcher(self):
         self.prompt.close()
-        self.scrim.show()
+        motion.fade(self.scrim, True)
         self.switcher.open("")
 
     def hide_prompts(self, refocus=True):
         was_open = self.prompt.is_open() or self.switcher.is_open()
         self.prompt.close()
         self.switcher.close()
-        self.scrim.hide()
+        motion.fade(self.scrim, False)
         if was_open and refocus and self.active and self.active.view:
             self.active.view.grab_focus()
 
@@ -1551,13 +1584,13 @@ class Window(Gtk.ApplicationWindow):
         # A bubble under the pointer moves to the other corner.
         self.status.set_halign(Gtk.Align.END if self._pointer_in_corner(area)
                                else Gtk.Align.START)
-        self.status.show()
+        motion.fade(self.status, True, STATUS_FADE_S)
 
     def _hide_status(self):
         if self._status_src:
             GLib.source_remove(self._status_src)
         self._status_src = 0
-        self.status.hide()
+        motion.fade(self.status, False, STATUS_FADE_S)
         return False
 
     def _pointer_in_corner(self, area):
@@ -1578,14 +1611,16 @@ class Window(Gtk.ApplicationWindow):
             return
         self.hide_prompts(refocus=False)
         self._wire_find(self.active)
-        self.find_bar.show()
+        self._find_open = True
+        motion.fade(self.find_bar, True)
         self.find_entry.grab_focus()
         self.find_entry.select_region(0, -1)
         self._on_find_changed(self.find_entry)
 
     def close_find(self):
-        if self.find_bar.get_visible():
-            self.find_bar.hide()
+        if self._find_open:
+            self._find_open = False
+            motion.fade(self.find_bar, False)
             if self.active and self.active.view:
                 self.active.view.get_find_controller().search_finish()
                 self.active.view.grab_focus()
@@ -1928,6 +1963,15 @@ class Window(Gtk.ApplicationWindow):
             log.warning("session save failed: %s", exc)
 
     def restore_session(self, urls, private_urls=0):
+        # The restored rows appear at once. No row slides.
+        self._no_anim = True
+        try:
+            self._restore_session(urls, private_urls)
+        finally:
+            self._no_anim = False
+            self._animate = False
+
+    def _restore_session(self, urls, private_urls):
         session = self.store.load_session()
         self.side = session["side"]
         self._layout()
@@ -1959,6 +2003,13 @@ class Window(Gtk.ApplicationWindow):
             self.open_tab(private=True)
         if not self.tabs:
             self.open_tab()
+        elif len(self.tabs) == 1 and self._is_blank(self.tabs[0]):
+            # One blank tab was restored. Show the address card, as for a new tab.
+            self.focus_omnibox()
+
+    @staticmethod
+    def _is_blank(tab):
+        return not tab.url or tab.url == "about:blank"
 
     # keyboard
     def _on_key(self, _widget, event):
@@ -2024,7 +2075,7 @@ class Window(Gtk.ApplicationWindow):
             self.hide_prompts()
         elif self.panel.is_open():
             self.panel.close()
-        elif self.find_bar.get_visible():
+        elif self._find_open:
             self.close_find()
         elif self.active and self.active.view and self.active.url:
             self.active.run_in_world("if (window.__cruxxPick) { window.__cruxxPick.stop(); }")

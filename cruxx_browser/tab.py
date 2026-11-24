@@ -71,7 +71,10 @@ class Tab:
     def page_title(self):
         if self.view is not None and self.view.get_title():
             return self.view.get_title()
-        return self.stored_title or self.url or "New tab"
+        if self.stored_title:
+            return self.stored_title
+        # A blank page has no name. Use the name of a new tab.
+        return "New tab" if self.url in ("", "about:blank") else self.url
 
     @property
     def title(self):
