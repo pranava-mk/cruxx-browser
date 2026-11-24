@@ -12,8 +12,8 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
-from . import (__version__, defaults, importer, keymap, omnibox, privacy,  # noqa: E402
-               settingsindex as index, shortcuts, store, wall, webmail)
+from . import (__version__, defaults, importer, keymap, omnibox, popups, privacy,  # noqa: E402
+               settingsindex as index, shortcuts, sitesearch, store, wall, webmail)
 from .forms import button, choice, confirm, label, switch  # noqa: E402
 
 # Page titles in the order of the navigation list. Other modules use this.
@@ -496,6 +496,104 @@ class SettingsWindow(Gtk.Window):
         entry.connect("focus-out-event", save)
         return entry
 
+    def _c_privacy_popups(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        entry = Gtk.Entry(hexpand=True)
+        entry.set_max_length(popups.HOST_MAX)
+        entry.set_placeholder_text("example.com")
+        add = Gtk.Button(label="Allow")
+        form = Gtk.Box(spacing=6)
+        form.pack_start(entry, True, True, 0)
+        form.pack_start(add, False, False, 0)
+
+        def draw():
+            for child in rows.get_children():
+                child.destroy()
+            for host in self._opt("popups_allowed"):
+                line = Gtk.Box(spacing=8)
+                remove = Gtk.Button(label="Remove")
+                remove.connect("clicked", lambda _b, h=host: drop(h))
+                line.pack_start(Gtk.Label(label=host, xalign=0), True, True, 0)
+                line.pack_start(remove, False, False, 0)
+                rows.pack_start(line, False, False, 0)
+            rows.show_all()
+
+        def drop(host):
+            self._set("popups_allowed", [h for h in self._opt("popups_allowed") if h != host])
+            draw()
+
+        def save(*_args):
+            host = popups.clean_host(entry.get_text())
+            if host is None:
+                self._say("Type a site name, like example.com.")
+                return
+            current = self._opt("popups_allowed")
+            if host not in current and len(current) < popups.MAX_HOSTS:
+                self._set("popups_allowed", current + [host])
+            entry.set_text("")
+            draw()
+
+        add.connect("clicked", save)
+        entry.connect("activate", save)
+        draw()
+        box.pack_start(rows, False, False, 0)
+        box.pack_start(form, False, False, 0)
+        return box
+
+    def _c_search_keywordeditor(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        word = Gtk.Entry()
+        word.set_max_length(sitesearch.WORD_MAX)
+        word.set_placeholder_text("yt")
+        word.set_width_chars(8)
+        template = Gtk.Entry(hexpand=True)
+        template.set_max_length(sitesearch.TEMPLATE_MAX)
+        template.set_placeholder_text("https://www.youtube.com/results?search_query=%s")
+        add = Gtk.Button(label="Add")
+        form = Gtk.Box(spacing=6)
+        for widget in (word, template, add):
+            form.pack_start(widget, widget is template, True, 0)
+
+        def draw():
+            for child in rows.get_children():
+                child.destroy()
+            for entry in self._opt("keywords"):
+                line = Gtk.Box(spacing=8)
+                name = Gtk.Label(label="%s  \u2192  %s" % (
+                    entry["keyword"], sitesearch.host_of(entry["template"])), xalign=0)
+                name.set_tooltip_text(entry["template"])
+                remove = Gtk.Button(label="Remove")
+                remove.connect("clicked", lambda _b, e=entry: drop(e))
+                line.pack_start(name, True, True, 0)
+                line.pack_start(remove, False, False, 0)
+                rows.pack_start(line, False, False, 0)
+            rows.show_all()
+
+        def drop(entry):
+            self._set("keywords", [e for e in self._opt("keywords") if e != entry])
+            draw()
+
+        def save(*_args):
+            current = self._opt("keywords")
+            why = sitesearch.problem(word.get_text(), template.get_text(), current)
+            if why:
+                self._say(why)
+                return
+            fresh = {"keyword": word.get_text().strip(), "template": template.get_text().strip()}
+            self._set("keywords", current + [fresh])
+            word.set_text("")
+            template.set_text("")
+            draw()
+
+        add.connect("clicked", save)
+        template.connect("activate", save)
+        draw()
+        box.pack_start(rows, False, False, 0)
+        box.pack_start(form, False, False, 0)
+        return box
+
     def _c_pageZoom(self):
         items = [(str(z), "%d%%" % round(z * 100)) for z in store.ZOOM_CHOICES]
         return choice(items, str(self._opt("page_zoom")),
@@ -706,6 +804,9 @@ class SettingsWindow(Gtk.Window):
         go.connect("clicked", start)
         file_button.connect("clicked", choose)
         return box
+
+    def _c_downloads_open(self):
+        return button("Open Downloads", lambda: self.win.panel.toggle("downloads"))
 
     def _c_passwords_open(self):
         return button("Open passwords", self.win.open_passwords)

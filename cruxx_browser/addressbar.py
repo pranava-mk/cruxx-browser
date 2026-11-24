@@ -13,7 +13,7 @@ gi.require_version("Gdk", "3.0")
 gi.require_version("Pango", "1.0")
 from gi.repository import Gdk, Gtk, Pango  # noqa: E402
 
-from . import commands, motion, omnibox, store  # noqa: E402
+from . import commands, motion, omnibox, sitesearch, store  # noqa: E402
 from .widgets import Glyph, Mark, letter_for, track_hover  # noqa: E402
 
 FIELD_WIDTH = 560
@@ -210,10 +210,11 @@ class AddressPrompt(Prompt):
         engine, custom = omnibox.engine_of(win.store.settings)
         rows = omnibox.suggestions(text, win.store.history, win.store.bookmarks,
                                    engine, MAX_ROWS, custom)
+        rows = self._site_rows(text, rows)
         # Rows come from bookmarks and history only. No remote suggestions.
         rows = commands.mix(text, rows, self._available, MAX_ROWS)
         for row in rows:
-            if row["kind"] == "search":
+            if row["kind"] in ("search", "site"):
                 row["symbol"] = "search"
                 continue
             if row["kind"] == "command":
@@ -221,6 +222,31 @@ class AddressPrompt(Prompt):
             row["letter"] = letter_for(row["url"], row["title"])
             row["icon"] = win.icon_for(row["url"])
         return rows
+
+    def _site_rows(self, text, rows):
+        """Put a site shortcut row first, and site offers after it."""
+        settings = self.win.store.settings
+        found = sitesearch.match(
+            text, settings["keywords"] if settings["search_keywords"] else [])
+        if found is not None:
+            template, words = found
+            row = {"kind": "search", "title": "", "url": sitesearch.url_for(template, words),
+                   "label": "Search %s for \u201c%s\u201d" % (sitesearch.host_of(template), words)}
+            return [row] + rows[1:]
+        offers = []
+        for name, word, _template in sitesearch.sites_for(text)[:2]:
+            offers.append({"kind": "site", "title": "", "word": word,
+                           "url": "", "label": "Search %s (Tab)" % name})
+        return rows[:1] + offers + rows[1:] if rows else rows
+
+    def _on_key(self, entry, event):
+        if Gdk.keyval_name(event.keyval) == "Tab":
+            offer = next((r.offer for r in self.rows if r.offer["kind"] == "site"), None)
+            if offer is not None:
+                self.entry.set_text(offer["word"] + " ")
+                self.entry.set_position(-1)
+                return True
+        return super()._on_key(entry, event)
 
     def activate_picked(self):
         """Enter takes the picked row. Shift+Enter searches with the second engine."""
@@ -247,6 +273,10 @@ class AddressPrompt(Prompt):
     def take(self, offer):
         if offer["kind"] == "command":
             self.win.run_command(offer)
+            return
+        if offer["kind"] == "site":
+            self.entry.set_text(offer["word"] + " ")
+            self.entry.set_position(-1)
             return
         self.win.hide_prompts()
         self.win.open_in_current(offer["url"], clean=True)

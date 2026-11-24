@@ -13,7 +13,7 @@ import tempfile
 import time
 import urllib.parse
 
-from . import (glass, importer, keymap, pins, privacy, security, sleep, spaces, tabplace,
+from . import (glass, importer, keymap, pins, popups, privacy, security, sitesearch, sleep, spaces, tabplace,
                theme, wall, webmail)
 
 log = logging.getLogger(__name__)
@@ -54,6 +54,15 @@ DEFAULT_SETTINGS = {
     "tabs_high_contrast": False,
     "tabs_pin_counts": False,
     "tabs_give": False,
+    "downloads_button": False,
+    "search_keywords": True,
+    "keywords": [],
+    "popups_allowed": [],
+    "tabs_switcher_behind_first": False,
+    "tabs_switcher_leaves_out_pins": False,
+    "bookmarks_bar": False,
+    "bookmarks_side": False,
+    "bookmarks_icons_only": False,
     "motion_light": False,
     "scrollbars_fade": True,
     "mail_webmail": "none",
@@ -116,7 +125,9 @@ BOOL_OPTIONS = ("shield_enabled", "restore_session", "sleep_pinned",
                 "spaces", "spaces_command_numbers", "pins_command_new_tab",
                 "pins_links_new_tab", "privacy_click_ids", "privacy_gpc",
                 "privacy_https_first", "links_peek_stays", "links_option_split",
-                "wheel_smooth")
+                "wheel_smooth", "search_keywords", "downloads_button", "tabs_switcher_behind_first",
+                "tabs_switcher_leaves_out_pins", "bookmarks_bar", "bookmarks_side",
+                "bookmarks_icons_only")
 # Choice settings: key -> allowed values.
 CHOICES = {"look": theme.LOOKS, "glyph": GLYPHS, "mail_webmail": webmail.PROVIDERS,
            "peek_modifier": PEEK_MODIFIERS, "engine": ENGINES,
@@ -183,6 +194,14 @@ def check_option(key, value):
     if key == "downloads_dir":
         if clean_dir(value) is not None:
             return clean_dir(value)
+        raise ValueError("bad value for setting %r" % (key,))
+    if key == "popups_allowed":
+        if popups.clean_hosts(value) is not None:
+            return popups.clean_hosts(value)
+        raise ValueError("bad value for setting %r" % (key,))
+    if key == "keywords":
+        if sitesearch.clean_keywords(value) is not None:
+            return sitesearch.clean_keywords(value)
         raise ValueError("bad value for setting %r" % (key,))
     if key == "search_custom":
         if clean_custom(value) is not None:
@@ -468,6 +487,12 @@ class Store:
         if privacy.clean_proxy_port(port) is not None:
             out["privacy_proxy_port"] = port
         out["shortcut_keys"] = keymap.clean_custom(raw.get("shortcut_keys"))
+        hosts = popups.clean_hosts(raw.get("popups_allowed"))
+        if hosts is not None:
+            out["popups_allowed"] = hosts
+        words = sitesearch.clean_keywords(raw.get("keywords"))
+        if words is not None:
+            out["keywords"] = words
         zoom = raw.get("page_zoom")
         if (isinstance(zoom, (int, float)) and not isinstance(zoom, bool)
                 and float(zoom) in ZOOM_CHOICES):

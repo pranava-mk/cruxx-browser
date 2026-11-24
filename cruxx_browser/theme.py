@@ -238,6 +238,17 @@ paned.cruxx-split > separator {{ background-color: {hairline}; min-width: 5px; m
 .cruxx-capsule {{ background-color: {background}; border: 1px solid {hairline};
   border-radius: 999px; padding: 5px 9px; font-size: 11.5px; font-weight: 500;
   color: {foreground}; box-shadow: 0 3px 10px alpha(black, 0.10); }}
+.cruxx-bmbar {{ background-color: {frame}; border-bottom: 1px solid {hairline}; }}
+.cruxx-sidebar .cruxx-bmbar {{ border-bottom: none; }}
+.cruxx-bookmark {{ border-radius: 7px; padding: 2px 7px; min-height: 0; min-width: 0;
+  background-color: transparent; transition: background-color {quick}; }}
+.cruxx-bookmark:hover {{ background-color: {hover}; }}
+.cruxx-bookmark label {{ font-size: 12px; color: {muted_ink}; }}
+.cruxx-dlbutton {{ background-color: {background}; border: 1px solid {hairline};
+  border-radius: 999px; padding: 4px 9px; min-height: 0; min-width: 0; color: {foreground};
+  box-shadow: 0 3px 10px alpha(black, 0.10); transition: background-color {quick}; }}
+.cruxx-dlbutton:hover {{ background-color: {hover}; }}
+.cruxx-dlbutton label {{ font-size: 11.5px; font-weight: 500; }}
 .cruxx-newpage {{ color: {faint_ink}; font-size: 12.5px; }}
 .cruxx-swatch {{ min-width: 20px; min-height: 20px; border-radius: 50%;
   border: 2px solid transparent; }}

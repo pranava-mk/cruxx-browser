@@ -89,7 +89,7 @@ SPECIAL = (
     ("Ctrl or Super+Alt+Page Up, Page Down", "Previous, next space"),
     ("Alt+1 to Alt+9", "Go to space 1 to 9 (to tab 1 to 9 with the swap setting)"),
     ("Alt+Left, Alt+Right", "Back, forward"),
-    ("Ctrl or Super+Tab, +Shift+Tab", "Next, previous tab"),
+    ("Ctrl or Super+Tab, +Shift+Tab", "Tab you used before, older tab"),
     ("Ctrl or Super+Shift+], Shift+[", "Next, previous tab"),
     ("Ctrl or Super+1 to 8", "Go to tab 1 to 8"),
     ("Ctrl or Super+9", "Go to last tab"),

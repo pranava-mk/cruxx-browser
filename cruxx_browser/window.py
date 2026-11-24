@@ -12,8 +12,10 @@ gi.require_version("WebKit2", "4.1")
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango, WebKit2  # noqa: E402
 
 from . import (cleanlink, floatvideo, glass, keymap, memory, motion, omnibox,  # noqa: E402
-               pins, power, privacy, reorder, security, shortcuts, sleep, spaces, store, tabmenu,
+               pins, popups, power, privacy, reorder, security, shortcuts, sleep, spaces, store, tabmenu,
                tabplace, theme, webmail)
+from .bookmarkbar import BookmarkBar  # noqa: E402
+from .downloadbutton import DownloadsButton  # noqa: E402
 from .forms import confirm  # noqa: E402
 from . import passwords as passwords_mod  # noqa: E402
 from .addressbar import (FIELD_HEIGHT, FIELD_WIDTH, LIFT, AddressPrompt,  # noqa: E402
@@ -21,6 +23,7 @@ from .addressbar import (FIELD_HEIGHT, FIELD_WIDTH, LIFT, AddressPrompt,  # noqa
 from .sidebar import TabStrip, drop_targets  # noqa: E402
 from .spacepop import SpacePopover  # noqa: E402
 from .spaceswipe import SpaceSwipe  # noqa: E402
+from .tabswitch import TabSwitcher  # noqa: E402
 from .tab import Tab, js_call, read_resource, rgba  # noqa: E402
 from .wallview import WallView  # noqa: E402
 from .widgets import Glyph  # noqa: E402
@@ -245,6 +248,7 @@ class Panel(Gtk.Revealer):
             self.win.store.remove_history(row.url)
         elif self.mode == "bookmarks":
             self.win.store.remove_bookmark(row.url)
+            self.win.refresh_bookmarks()
         elif self.mode == "downloads":
             self.win.downloads.remove(row.item)
         self.populate()
@@ -272,6 +276,7 @@ class Window(Gtk.ApplicationWindow):
         self.space_index = 0
         self.closed = []
         self.downloads = []
+        self._bm_queued = 0
         self.finished_cb = None
         self.failed_cb = None
         self.side = "left"
@@ -324,7 +329,7 @@ class Window(Gtk.ApplicationWindow):
         self.strip.attach_swipe(self.swipe)
         self.connect("key-press-event", self._on_key)
         self.connect("key-release-event", self._on_key_release)
-        self.connect("focus-out-event", lambda *_: self.show_key_numbers(False) or False)
+        self.connect("focus-out-event", lambda *_: self.show_key_numbers(False) or self.tab_switcher.finish() or False)
         self.connect("window-state-event", self._on_state)
         self.passwords = passwords_mod.Passwords(self)
         GLib.timeout_add_seconds(sleep.CHECK_SECONDS, self._sleep_timer)
@@ -396,6 +401,8 @@ class Window(Gtk.ApplicationWindow):
         # The wall lies over a blank tab. A click goes through to the page.
         self.wall = WallView()
         self.wall.on_kind_change = self._sync_wall
+        self.dl_button = DownloadsButton(self)
+        self.tab_switcher = TabSwitcher(self)
         self.toast_label = Gtk.Label()
         self.toast_label.get_style_context().add_class("cruxx-status")
         self.toast_label.set_halign(Gtk.Align.CENTER)
@@ -426,7 +433,7 @@ class Window(Gtk.ApplicationWindow):
         self.loadline.get_style_context().add_class("cruxx-loadline")
         self.loadline.set_valign(Gtk.Align.START)
         for widget in (self.wall, self.scrim, self.dropzone, self.status, self.find_bar,
-                       self.peek_layer, self.toast_label, self.loadline,
+                       self.peek_layer, self.toast_label, self.loadline, self.dl_button, self.tab_switcher.card,
                        self.prompt.card, self.switcher.card):
             widget.set_no_show_all(True)
             widget.hide()
@@ -437,7 +444,12 @@ class Window(Gtk.ApplicationWindow):
         self.overlay.connect("get-child-position", self._place_child)
         right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         right.pack_start(self.strip.top, False, False, 0)
+        self.bm_bar = BookmarkBar(self)
+        self.bm_side = BookmarkBar(self, vertical=True)
+        right.pack_start(self.bm_bar, False, False, 0)
         right.pack_start(self.bars, False, False, 0)
+        self.strip.side.pack_start(self.bm_side, False, False, 0)
+        self.strip.side.reorder_child(self.bm_side, 0)
         right.pack_start(self.overlay, True, True, 0)
         root = Gtk.Box()
         root.pack_start(self.strip.left, False, False, 0)
@@ -447,6 +459,7 @@ class Window(Gtk.ApplicationWindow):
         root.show_all()
         self._layout()
         self.apply_wall()
+        self.refresh_bookmarks()
 
     def _place_child(self, overlay, widget, rect):
         """Put a prompt card in the middle of the page, a little high."""
@@ -468,6 +481,8 @@ class Window(Gtk.ApplicationWindow):
         self.pause_item.connect("toggled", self._on_pause_toggled)
         self.popup_item = Gtk.MenuItem(label="Blocked popups: 0")
         self.popup_item.set_sensitive(False)
+        self.popup_allow_item = Gtk.CheckMenuItem(label="Allow pop-ups from this site")
+        self.popup_allow_item.connect("toggled", self._on_popup_allow_toggled)
         reader = Gtk.MenuItem(label="Reading mode")
         reader.connect("activate", lambda *_: self.toggle_reader())
         hide = Gtk.MenuItem(label="Hide element")
@@ -489,7 +504,7 @@ class Window(Gtk.ApplicationWindow):
         space_item.connect("activate", lambda *_: self.open_space_card(None))
         for item in (settings_item, Gtk.SeparatorMenuItem(), self.pause_item, reader,
                      hide, unhide, origin, self.awake_item, self.split_item,
-                     self.unsplit_item, space_item, self.popup_item):
+                     self.unsplit_item, space_item, self.popup_item, self.popup_allow_item):
             menu.append(item)
         menu.show_all()
         menu.connect("show", self._on_menu_show)
@@ -513,6 +528,18 @@ class Window(Gtk.ApplicationWindow):
         self.unsplit_item.set_sensitive(bool(tab and self.split_of(tab)))
         self._menu_updating = False
         self.popup_item.set_label("Blocked popups: %d" % (tab.blocked_popups if tab else 0))
+        self._menu_updating = True
+        self.popup_allow_item.set_sensitive(bool(tab and tab.host and not tab.private))
+        self.popup_allow_item.set_active(bool(tab and tab._site_may_popup()))
+        self._menu_updating = False
+
+    def _on_popup_allow_toggled(self, item):
+        tab = self.active
+        host = popups.clean_host(tab.host) if tab else None
+        if self._menu_updating or host is None or tab.private:
+            return
+        current = [h for h in self.store.settings["popups_allowed"] if h != host]
+        self.set_option("popups_allowed", current + [host] if item.get_active() else current)
 
     def _on_pause_toggled(self, item):
         tab = self.active
@@ -596,6 +623,10 @@ class Window(Gtk.ApplicationWindow):
                 self.refresh()
         elif key == "tabs_compact":
             self.strip.set_compact(value)
+        elif key == "downloads_button":
+            self.dl_button.sync()
+        elif key in ("bookmarks_bar", "bookmarks_side", "bookmarks_icons_only"):
+            self.refresh_bookmarks()
         elif key in ("glyph", "tabs_pin_counts"):
             self.strip.update_all(self.active)
         elif key == "fold_loading_line":
@@ -2225,6 +2256,8 @@ class Window(Gtk.ApplicationWindow):
             return
         self.strip.update(tab, self.active)
         self.schedule_save()
+        if tab.favicon is not None and self.store.settings["bookmarks_bar"]:
+            self._queue_bookmarks()
         if tab is self.active:
             self._set_title()
             self._sync_wall()
@@ -2438,6 +2471,23 @@ class Window(Gtk.ApplicationWindow):
                 self.open_in_current(url, clean=True)
         Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).request_text(got)
 
+    def _queue_bookmarks(self):
+        """Draw the bookmarks bars once, soon, after favicons arrive."""
+        if not self._bm_queued:
+            self._bm_queued = GLib.timeout_add(400, self._bm_later)
+
+    def _bm_later(self):
+        self._bm_queued = 0
+        self.refresh_bookmarks()
+        return False
+
+    def refresh_bookmarks(self):
+        """Draw both bookmarks bars again. Only one of them shows."""
+        self.bm_bar.refresh()
+        self.bm_side.refresh()
+        if self.panel.is_open() and self.panel.mode == "bookmarks":
+            self.panel.populate()
+
     def bookmark(self):
         tab = self.active
         if tab and not tab.private and tab.url:
@@ -2445,8 +2495,7 @@ class Window(Gtk.ApplicationWindow):
                 self.store.add_bookmark(tab.url, tab.title)
             except OSError as exc:
                 log.warning("bookmark save failed: %s", exc)
-            if self.panel.is_open() and self.panel.mode == "bookmarks":
-                self.panel.populate()
+            self.refresh_bookmarks()
 
     # permissions, TLS, external
     def _saved_permission(self, tab, origin, kind):
@@ -2592,6 +2641,7 @@ class Window(Gtk.ApplicationWindow):
                 "view": download.get_web_view()}
         self.downloads.append(item)
         del self.downloads[:-50]
+        self.dl_button.sync()
         download.connect("decide-destination", self._on_decide_destination, item)
         download.connect("notify::estimated-progress", self._on_download_progress, item)
         download.connect("finished", self._on_download_end, item, False)
@@ -2662,6 +2712,7 @@ class Window(Gtk.ApplicationWindow):
 
     def _on_download_progress(self, download, _pspec, item):
         item["progress"] = download.get_estimated_progress()
+        self.dl_button.sync()
         self.panel.schedule()
 
     def _on_download_end(self, _download, *args):
@@ -2670,6 +2721,7 @@ class Window(Gtk.ApplicationWindow):
             item["failed"] = True
         else:
             item["done"] = True
+        self.dl_button.sync()
         self.panel.schedule()
 
     def open_folder(self, item):
@@ -2769,6 +2821,9 @@ class Window(Gtk.ApplicationWindow):
         name = Gdk.keyval_name(Gdk.keyval_to_lower(event.keyval)) or ""
         if name in ("Control_L", "Control_R") and not shift and not alt:
             self.show_key_numbers(True)
+        if name in ("escape", "Escape") and self.tab_switcher.is_active():
+            self.tab_switcher.finish(go=False)
+            return True
         if name == "escape" or name == "Escape":
             if (self._fullscreen and self.store.settings["fullscreen_escape_twice"]
                     and time.monotonic() - self._esc_armed > ESC_TWICE_S):
@@ -2817,7 +2872,7 @@ class Window(Gtk.ApplicationWindow):
         if name in ("0", "KP_0") and not shift:
             return self._do(lambda: self.zoom(0))
         if name in ("Tab", "ISO_Left_Tab"):
-            return self._do(lambda: self.cycle(-1 if shift or name == "ISO_Left_Tab" else 1))
+            return self._do(lambda: self.tab_switcher.step(shift or name == "ISO_Left_Tab"))
         if len(name) == 1 and name in "123456789" and not shift:
             what = shortcuts.number_action(
                 True, False, self.store.settings["spaces_command_numbers"] and self.spaces_on)
@@ -2848,8 +2903,9 @@ class Window(Gtk.ApplicationWindow):
         self.strip.show_numbers(numbers)
 
     def _on_key_release(self, _widget, event):
-        if Gdk.keyval_name(event.keyval) in ("Control_L", "Control_R"):
+        if Gdk.keyval_name(event.keyval) in ("Control_L", "Control_R", "Super_L", "Super_R"):
             self.show_key_numbers(False)
+            self.tab_switcher.finish()
         return False
 
     @staticmethod

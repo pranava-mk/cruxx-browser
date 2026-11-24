@@ -9,7 +9,7 @@ gi.require_version("Gdk", "3.0")
 gi.require_version("WebKit2", "4.1")
 from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
-from . import (browsetest, looktest, omnibox, pintest, privacytest, pwtest,  # noqa: E402
+from . import (browsetest, featuretest, looktest, omnibox, pintest, privacytest, pwtest,  # noqa: E402
                spacetest, store, tabtest)
 from .shield import Shield  # noqa: E402
 from .window import Window  # noqa: E402
@@ -87,6 +87,7 @@ class CruxxApp(Gtk.Application):
                 or opts.test_action in tabtest.ACTIONS \
                 or opts.test_action in looktest.ACTIONS \
                 or opts.test_action in browsetest.ACTIONS \
+                or opts.test_action in featuretest.ACTIONS \
                 or opts.test_action in privacytest.ACTIONS:
             # The pin tests use pages of a local server. They never use the network.
             self.pw_server, self.pw_port = pwtest.start_server()
@@ -195,6 +196,8 @@ class CruxxApp(Gtk.Application):
             return looktest.Driver(self, action, self.pw_port).start()
         if action in privacytest.ACTIONS:
             return privacytest.Driver(self, action, self.pw_port).start()
+        if action in featuretest.ACTIONS:
+            return featuretest.Driver(self, action, self.pw_port).start()
         if action in browsetest.ACTIONS:
             return browsetest.Driver(self, action, self.pw_port).start()
         if action == "wall":

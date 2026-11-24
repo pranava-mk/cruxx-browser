@@ -10,7 +10,7 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("WebKit2", "4.1")
 from gi.repository import Gdk, Gio, GLib, WebKit2  # noqa: E402
 
-from . import cleanlink, pins, privacy, security, shortcuts, store  # noqa: E402
+from . import cleanlink, pins, popups, privacy, security, shortcuts, store  # noqa: E402
 
 log = logging.getLogger(__name__)
 WORLD = "cruxx"
@@ -375,8 +375,13 @@ class Tab:
         """Return True if STATE has the modifier key of the peek setting."""
         return shortcuts.peek_held(self.win.store.settings["peek_modifier"], state)
 
+    def _site_may_popup(self):
+        """Return True if the user let this site open pop-ups. Never in a private tab."""
+        return (not self.private
+                and popups.allowed(self.host, self.win.store.settings["popups_allowed"]))
+
     def _on_create(self, view, action):
-        if not action.is_user_gesture():
+        if not action.is_user_gesture() and not self._site_may_popup():
             self.blocked_popups += 1
             self.win.tab_changed(self)
             return None

@@ -653,6 +653,7 @@ class TabStrip:
         side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         side.set_size_request(SIDE_WIDTH - 1, -1)
         side.get_style_context().add_class("cruxx-sidebar")
+        self.side = side
         side.pack_start(self.left_pager, True, True, 0)
         side.pack_start(self.left_foot, False, False, 0)
         # The name of a space shows for a moment over the foot, after a switch.
