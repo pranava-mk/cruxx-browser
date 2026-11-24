@@ -57,8 +57,8 @@ def draw_letter(widget, cr, text, size_px, weight, width, height, rgba):
 class Glyph(Gtk.DrawingArea):
     """A small line icon.
 
-    KIND is close, plus, sliders, up, down, bookmark, search, speaker or
-    speaker-muted (a speaker with a cross).
+    KIND is close, plus, sliders, up, down, bookmark, search, command (a
+    prompt mark), speaker or speaker-muted (a speaker with a cross).
     """
 
     def __init__(self, kind, size, extent, width=1.4):
@@ -149,6 +149,14 @@ class Glyph(Gtk.DrawingArea):
             cr.stroke()
             cr.move_to(cx + e * 0.35, cy + e * 0.35)
             cr.line_to(cx + e, cy + e)
+            cr.stroke()
+        elif kind == "command":
+            cr.move_to(cx - e * 0.7, cy - e * 0.7)
+            cr.line_to(cx - e * 0.05, cy)
+            cr.line_to(cx - e * 0.7, cy + e * 0.7)
+            cr.stroke()
+            cr.move_to(cx + e * 0.15, cy + e * 0.75)
+            cr.line_to(cx + e * 0.85, cy + e * 0.75)
             cr.stroke()
         elif kind in ("speaker", "speaker-muted"):
             self._draw_speaker(cr, cx, cy, e, kind == "speaker-muted")

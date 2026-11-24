@@ -1008,6 +1008,7 @@ class Window(Gtk.ApplicationWindow):
             self.active.view.grab_focus()
         self.refresh()
         self.schedule_save()
+        self.show_field_if_blank()
 
     def focus_pane(self, delta):
         split = self.split_of(self.active) if self.active else None
@@ -1711,9 +1712,8 @@ class Window(Gtk.ApplicationWindow):
             self.refresh()
             self.schedule_save()
         else:
+            # select_tab shows the address field for a blank tab.
             self.select_tab(tab)
-            if not url:
-                self.focus_omnibox()
         return tab
 
     def open_in_current(self, url, clean=False):
@@ -1747,6 +1747,31 @@ class Window(Gtk.ApplicationWindow):
         self.schedule_save()
         if tab.url:
             tab.view.grab_focus()
+        self.show_field_if_blank()
+
+    def show_field_if_blank(self):
+        """Show the address field if the active tab is blank. One rule for all paths.
+
+        Every path that makes a tab active ends in select_tab. It calls this.
+        The field stays hidden over a floating tab, a pair, a peek card, a
+        panel, or when a prompt is open already.
+        """
+        tab = self.active
+        if (tab is None or tab.floating or tab.peek or not self._is_blank(tab)
+                or self.split_of(tab) is not None or self.peek is not None
+                or self.prompt.is_open() or self.switcher.is_open()
+                or self.panel.is_open()):
+            return
+        self.focus_omnibox()
+
+    def run_command(self, offer):
+        """Do a command row of the address field: open a settings section or call a method."""
+        self.hide_prompts(refocus=False)
+        if offer.get("section"):
+            self.open_settings(offer["section"])
+        else:
+            getattr(self, offer["method"])()
+        self.show_field_if_blank()
 
     def close_tab(self, tab):
         if tab not in self.shown_tabs():
@@ -1776,6 +1801,7 @@ class Window(Gtk.ApplicationWindow):
             self._show(partner)
         self.refresh()
         self.schedule_save()
+        self.show_field_if_blank()
 
     def reopen_closed(self):
         if self.closed:
@@ -2390,9 +2416,6 @@ class Window(Gtk.ApplicationWindow):
             self.open_tab(private=True)
         if not self.tabs:
             self.open_tab()
-        elif len(self.tabs) == 1 and self._is_blank(self.tabs[0]):
-            # One blank tab was restored. Show the address card, as for a new tab.
-            self.focus_omnibox()
 
     @staticmethod
     def _is_blank(tab):
@@ -2400,10 +2423,9 @@ class Window(Gtk.ApplicationWindow):
 
     # keyboard
     def _on_key(self, _widget, event):
-        state = event.state & Gtk.accelerator_get_default_mod_mask()
-        ctrl = bool(state & Gdk.ModifierType.CONTROL_MASK)
-        shift = bool(state & Gdk.ModifierType.SHIFT_MASK)
-        alt = bool(state & Gdk.ModifierType.MOD1_MASK)
+        # Super counts as Ctrl, like Cmd on the Mac. Hyprland takes the Super
+        # keys that it binds. Only the others come here.
+        ctrl, shift, alt = shortcuts.modifiers(event.state)
         name = Gdk.keyval_name(Gdk.keyval_to_lower(event.keyval)) or ""
         if name == "escape" or name == "Escape":
             return self._escape()
@@ -2460,6 +2482,9 @@ class Window(Gtk.ApplicationWindow):
             self.close_peek()
         elif self.prompt.is_open() or self.switcher.is_open():
             self.hide_prompts()
+            # A blank tab has nothing behind the field. The field is the tab.
+            # Esc only clears it. See Browser.dismiss in the upstream source.
+            self.show_field_if_blank()
         elif self.panel.is_open():
             self.panel.close()
         elif self._find_open:

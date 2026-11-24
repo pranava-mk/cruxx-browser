@@ -28,7 +28,8 @@ def build_parser():
                                                   "swipe-back", "swipe-top", "swipe-mid",
                                                   "space-signins", "space-look",
                                                   "tab-menu", "tab-mute", "tab-move",
-                                                  "tab-split", "tab-close"),
+                                                  "tab-split", "tab-close",
+                                                  "blank-field", "address-commands"),
                         help=argparse.SUPPRESS)
     # Write a PNG of the main window just before a test run ends.
     parser.add_argument("--test-shot", metavar="FILE", help=argparse.SUPPRESS)

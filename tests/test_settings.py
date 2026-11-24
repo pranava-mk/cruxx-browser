@@ -133,9 +133,9 @@ class ShortcutTest(unittest.TestCase):
 
     def test_rows(self):
         rows = dict(shortcuts.rows())
-        self.assertEqual(rows["Ctrl+,"], "Settings")
-        self.assertEqual(rows["Ctrl+I"], "Site card")
-        self.assertEqual(rows["Ctrl+Shift+U"], "Hidden elements on this site")
+        self.assertEqual(rows["Ctrl or Super+,"], "Settings")
+        self.assertEqual(rows["Ctrl or Super+I"], "Site card")
+        self.assertEqual(rows["Ctrl or Super+Shift+U"], "Hidden elements on this site")
         self.assertEqual(len(shortcuts.rows()),
                          len(shortcuts.PLAIN) + len(shortcuts.SHIFT)
                          + len(shortcuts.SPECIAL))

@@ -1,17 +1,36 @@
 """Keyboard shortcut tables. PURE: this module does not import Gtk.
 
-The window reads PLAIN and SHIFT to find the action for a Ctrl key.
+The window reads PLAIN and SHIFT to find the action for a Ctrl or Super key.
 The settings window shows rows(). Thus the list can not drift from the code.
 """
 
-# Ctrl + key. The value is the name of a Window method.
+# Modifier bits of a Gdk key event. They have the same values as Gdk.ModifierType.
+# Wayland sets SUPER_MASK for the Super key. Some setups set MOD4_MASK. Accept both.
+SHIFT_BIT = 1 << 0
+CTRL_BIT = 1 << 2
+ALT_BIT = 1 << 3
+MOD4_BIT = 1 << 6
+SUPER_BIT = 1 << 26
+CMD_BITS = CTRL_BIT | SUPER_BIT | MOD4_BIT
+
+
+def modifiers(state):
+    """Return (cmd, shift, alt) for the modifier bits STATE of a key event.
+
+    CMD is true for Ctrl or Super. Super works like Cmd on the Mac.
+    """
+    state = int(state)
+    return (bool(state & CMD_BITS), bool(state & SHIFT_BIT), bool(state & ALT_BIT))
+
+
+# Ctrl or Super + key. The value is the name of a Window method.
 PLAIN = {
     "t": "open_tab", "w": "_close_active", "l": "focus_omnibox", "k": "open_switcher",
     "r": "_reload", "f": "open_find", "d": "duplicate", "b": "_toggle_bookmarks",
     "y": "_toggle_history", "s": "toggle_strip", "bracketleft": "_back",
     "bracketright": "_forward", "i": "open_site_card", "comma": "open_settings",
 }
-# Ctrl + Shift + key.
+# Ctrl or Super + Shift + key.
 SHIFT = {
     "t": "reopen_closed", "s": "toggle_side", "d": "toggle_pin", "c": "copy_url",
     "v": "paste_and_go", "b": "bookmark", "j": "_toggle_downloads",
@@ -20,18 +39,18 @@ SHIFT = {
 }
 # Keys that the window handles with its own rules (not in the two tables).
 SPECIAL = (
-    ("Ctrl+Alt+R", "Reload from the origin"),
-    ("Ctrl+Alt+N", "Split the current page"),
-    ("Ctrl+Alt+L", "Passwords"),
-    ("Ctrl+Alt+Left, Ctrl+Alt+Right", "Move focus to the left or right pane"),
-    ("Ctrl+Alt+Page Up, Ctrl+Alt+Page Down", "Previous, next space"),
+    ("Ctrl or Super+Alt+R", "Reload from the origin"),
+    ("Ctrl or Super+Alt+N", "Split the current page"),
+    ("Ctrl or Super+Alt+L", "Passwords"),
+    ("Ctrl or Super+Alt+Left, Right", "Move focus to the left or right pane"),
+    ("Ctrl or Super+Alt+Page Up, Page Down", "Previous, next space"),
     ("Alt+1 to Alt+9", "Go to space 1 to 9"),
     ("Alt+Left, Alt+Right", "Back, forward"),
-    ("Ctrl+Tab, Ctrl+Shift+Tab", "Next, previous tab"),
-    ("Ctrl+Shift+], Ctrl+Shift+[", "Next, previous tab"),
-    ("Ctrl+1 to Ctrl+8", "Go to tab 1 to 8"),
-    ("Ctrl+9", "Go to last tab"),
-    ("Ctrl+plus, Ctrl+minus, Ctrl+0", "Zoom in, zoom out, reset zoom"),
+    ("Ctrl or Super+Tab, +Shift+Tab", "Next, previous tab"),
+    ("Ctrl or Super+Shift+], Shift+[", "Next, previous tab"),
+    ("Ctrl or Super+1 to 8", "Go to tab 1 to 8"),
+    ("Ctrl or Super+9", "Go to last tab"),
+    ("Ctrl or Super+plus, minus, 0", "Zoom in, zoom out, reset zoom"),
     ("F5", "Reload"),
     ("F11", "Fullscreen"),
     ("Alt+click on a link", "Peek: show the link in a card (see Tabs in Settings)"),
@@ -61,7 +80,7 @@ def key_label(prefix, key):
 def rows():
     """Return a list of (keys, action) text pairs for all shortcuts."""
     out = []
-    for prefix, table in (("Ctrl+", PLAIN), ("Ctrl+Shift+", SHIFT)):
+    for prefix, table in (("Ctrl or Super+", PLAIN), ("Ctrl or Super+Shift+", SHIFT)):
         for key, action in table.items():
             out.append((key_label(prefix, key), LABELS[action]))
     out.extend(SPECIAL)

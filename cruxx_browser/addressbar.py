@@ -13,7 +13,7 @@ gi.require_version("Gdk", "3.0")
 gi.require_version("Pango", "1.0")
 from gi.repository import Gdk, Gtk, Pango  # noqa: E402
 
-from . import motion, omnibox, store  # noqa: E402
+from . import commands, motion, omnibox, store  # noqa: E402
 from .widgets import Glyph, Mark, letter_for, track_hover  # noqa: E402
 
 FIELD_WIDTH = 560
@@ -38,8 +38,8 @@ class OfferRow(Gtk.EventBox):
         box.set_margin_end(12)
         box.set_margin_top(9)
         box.set_margin_bottom(9)
-        if offer.get("symbol") == "search":
-            lead = Glyph("search", 14, 9, 1.3)
+        if offer.get("symbol") in ("search", "sliders", "command"):
+            lead = Glyph(offer["symbol"], 14, 9 if offer["symbol"] == "search" else 10, 1.3)
             lead.get_style_context().add_class("cruxx-sym")
         else:
             lead = Mark(14)
@@ -209,15 +209,29 @@ class AddressPrompt(Prompt):
         win = self.win
         rows = omnibox.suggestions(text, win.store.history, win.store.bookmarks,
                                    win.store.settings["engine"], MAX_ROWS)
+        # Rows come from bookmarks and history only. No remote suggestions.
+        rows = commands.mix(text, rows, self._available, MAX_ROWS)
         for row in rows:
             if row["kind"] == "search":
                 row["symbol"] = "search"
+                continue
+            if row["kind"] == "command":
                 continue
             row["letter"] = letter_for(row["url"], row["title"])
             row["icon"] = win.icon_for(row["url"])
         return rows
 
+    def _available(self, command):
+        """Return False for a command that needs a page when no page is open."""
+        if command["needs_page"]:
+            tab = self.win.active
+            return tab is not None and bool(tab.url)
+        return True
+
     def take(self, offer):
+        if offer["kind"] == "command":
+            self.win.run_command(offer)
+            return
         self.win.hide_prompts()
         self.win.open_in_current(offer["url"], clean=True)
         if self.win.active and self.win.active.view:

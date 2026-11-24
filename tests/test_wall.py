@@ -162,7 +162,7 @@ class FloatVideoTest(unittest.TestCase):
 class ShortcutFloatTest(unittest.TestCase):
     def test_float_shortcut(self):
         self.assertEqual(shortcuts.SHIFT["p"], "toggle_float")
-        self.assertIn("Ctrl+Shift+P", dict(shortcuts.rows()))
+        self.assertIn("Ctrl or Super+Shift+P", dict(shortcuts.rows()))
 
 
 if __name__ == "__main__":

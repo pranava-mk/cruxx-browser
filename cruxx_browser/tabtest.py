@@ -1,5 +1,5 @@
 """Hidden test driver for the tab menu (--test-action tab-menu, tab-mute,
-tab-move, tab-split, tab-close).
+tab-move, tab-split, tab-close, blank-field, address-commands).
 
 It drives Window methods and checks the state. It serves pages from 127.0.0.1.
 It exits 0 if all is right and 5 if a check fails.
@@ -12,7 +12,8 @@ from .pintest import Driver as BaseDriver
 from .pintest import check
 
 log = logging.getLogger(__name__)
-ACTIONS = ("tab-menu", "tab-mute", "tab-move", "tab-split", "tab-close")
+ACTIONS = ("tab-menu", "tab-mute", "tab-move", "tab-split", "tab-close", "blank-field",
+           "address-commands")
 
 
 class Driver(BaseDriver):
@@ -235,4 +236,109 @@ class Driver(BaseDriver):
         check(self.labels(tabs[1])["Close Other Tabs"] is False, "close others still on")
         win.close_tab(pin)
         check(pin in win.tabs and pin.asleep, "close tab removed a pin")
+        yield self.settled
+
+    # blank-field: every path to a blank active tab shows the address field
+    def field_open(self, why):
+        win = self.win
+        check(win.active is not None and win._is_blank(win.active), "%s: tab is not blank" % why)
+        check(win.prompt.is_open(), "%s: no address field" % why)
+
+    def run_blank_field(self):
+        win = self.win
+        page = self.open_page("a")
+        yield self.loaded(page, self.page("a"))
+        check(not win.prompt.is_open(), "field open over a page")
+        # A new tab.
+        blank = win.open_tab()
+        self.field_open("new tab")
+        # Select a page, then the blank tab: click, number key, cycle.
+        win.select_tab(page)
+        check(not win.prompt.is_open(), "field stays over a page")
+        win.select_tab(blank)
+        self.field_open("select_tab")
+        win.select_tab(page)
+        win.jump(win.tabs.index(blank) + 1)
+        self.field_open("jump")
+        win.select_tab(page)
+        win.cycle(win.tabs.index(blank) - win.tabs.index(page))
+        self.field_open("cycle")
+        # Escape on a blank tab keeps the field (upstream: the field is the tab).
+        win.prompt.entry.set_text("abc")
+        win._escape()
+        self.field_open("escape")
+        check(win.prompt.entry.get_text() == "", "escape did not clear the text")
+        # A switch to a space with a blank tab, and to an empty space.
+        win.new_space("Two")
+        self.field_open("new space")
+        win.switch_space(0)
+        self.field_open("switch to blank")
+        win.select_tab(page)
+        win.switch_space(1)
+        self.field_open("switch to a blank space")
+        win.switch_space(0)
+        # Close the active page tab and land on a blank tab.
+        win.select_tab(page)
+        win.close_tab(page)
+        self.field_open("close")
+        # Put down a pin: the previous tab is blank.
+        pin = self.open_page("b", pinned=True)
+        yield self.loaded(pin, self.page("b"))
+        win.select_tab(blank)
+        win.select_tab(pin)
+        check(not win.prompt.is_open(), "field open over a pin")
+        win.close_tab(pin)
+        self.field_open("put down")
+        # A tab in a pair has no field. A floating tab has none.
+        win.hide_prompts()
+        win.set_option("split_enabled", True)
+        win.split_current()
+        # split_current opens a fresh partner and its field on purpose.
+        win.hide_prompts()
+        check(win.split_of(win.active) is not None, "no split")
+        win.show_field_if_blank()
+        check(not win.prompt.is_open(), "field opened in a pair")
+        # A page tab never gets the field.
+        other = self.open_page("c")
+        yield self.loaded(other, self.page("c"))
+        check(not win.prompt.is_open(), "field over a loaded tab")
+        yield self.settled
+
+    # address-commands: typed words give command rows, Enter runs the first row
+    def type_words(self, text):
+        win = self.win
+        win.focus_omnibox()
+        win.prompt.entry.set_text(text)
+        return win.prompt.rows
+
+    def run_address_commands(self):
+        win = self.win
+        win.set_option("reduce_motion", True)
+        for text, section in (("themes", "Themes"), ("pass", "Passwords"),
+                              ("set them", "Themes"), ("about", "About"),
+                              ("privacy", "Privacy"), ("shortcuts", "Shortcuts"),
+                              ("tabs", "Tabs"), ("general", "General")):
+            rows = self.type_words(text)
+            check(rows and rows[0].offer["kind"] == "command", "%r: no command first" % text)
+            check(win.prompt.picked == 0, "%r: first row is not picked" % text)
+            for row in rows:
+                check(row.offer["kind"] in ("command", "search", "go", "history", "bookmark"),
+                      "%r: row of a remote kind" % text)
+            win.prompt.activate_picked()
+            settings = win._settings_win
+            check(settings is not None, "%r: no settings window" % text)
+            check(settings.stack.get_visible_child_name() == section,
+                  "%r: wrong section %r" % (text, settings.stack.get_visible_child_name()))
+            settings.destroy()
+            yield None
+        rows = self.type_words("hello world")
+        check(rows[0].offer["kind"] == "search" and len(rows) == 1,
+              "a plain search has extra rows")
+        rows = self.type_words("bookmarks")
+        check(rows[0].offer["method"] == "_toggle_bookmarks", "no bookmarks command")
+        win.prompt.activate_picked()
+        check(win.panel.is_open(), "bookmarks panel did not open")
+        win.panel.close()
+        win.show_field_if_blank()
+        self.type_words("set them")
         yield self.settled
