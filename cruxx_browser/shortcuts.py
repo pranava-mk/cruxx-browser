@@ -23,6 +23,23 @@ def modifiers(state):
     return (bool(state & CMD_BITS), bool(state & SHIFT_BIT), bool(state & ALT_BIT))
 
 
+def super_held(state):
+    """Return True if STATE has the Super bit (SUPER_MASK or MOD4_MASK)."""
+    return bool(int(state) & (SUPER_BIT | MOD4_BIT))
+
+
+# Keys of PLAIN that work only with Super, not with Ctrl. The user chose
+# Super+T for a new tab. Ctrl+T then goes to the page.
+SUPER_ONLY_PLAIN = ("t",)
+
+
+def plain_action(name, state):
+    """Return the PLAIN action for key NAME with modifier bits STATE, or None."""
+    if name in SUPER_ONLY_PLAIN and not super_held(state):
+        return None
+    return PLAIN.get(name)
+
+
 # Ctrl or Super + key. The value is the name of a Window method.
 PLAIN = {
     "t": "open_tab", "w": "_close_active", "l": "focus_omnibox", "k": "open_switcher",
@@ -82,6 +99,9 @@ def rows():
     out = []
     for prefix, table in (("Ctrl or Super+", PLAIN), ("Ctrl or Super+Shift+", SHIFT)):
         for key, action in table.items():
-            out.append((key_label(prefix, key), LABELS[action]))
+            label = prefix
+            if table is PLAIN and key in SUPER_ONLY_PLAIN:
+                label = "Super+"
+            out.append((key_label(label, key), LABELS[action]))
     out.extend(SPECIAL)
     return out

@@ -2468,8 +2468,10 @@ class Window(Gtk.ApplicationWindow):
             return self._do(lambda: self.cycle(-1 if shift or name == "ISO_Left_Tab" else 1))
         if len(name) == 1 and name in "123456789" and not shift:
             return self._do(lambda: self.jump(int(name)))
-        table = shortcuts.SHIFT if shift else shortcuts.PLAIN
-        action = table.get(name)
+        if shift:
+            action = shortcuts.SHIFT.get(name)
+        else:
+            action = shortcuts.plain_action(name, event.state)
         return self._do(getattr(self, action)) if action else False
 
     @staticmethod

@@ -135,3 +135,26 @@ class MatchTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SuperOnlyNewTab(unittest.TestCase):
+    """The user chose Super+T for a new tab. Ctrl+T must not open one."""
+
+    def test_ctrl_t_is_not_new_tab(self):
+        from cruxx_browser import shortcuts
+        self.assertIsNone(shortcuts.plain_action("t", shortcuts.CTRL_BIT))
+
+    def test_super_t_is_new_tab(self):
+        from cruxx_browser import shortcuts
+        self.assertEqual(shortcuts.plain_action("t", shortcuts.SUPER_BIT), "open_tab")
+        self.assertEqual(shortcuts.plain_action("t", shortcuts.MOD4_BIT), "open_tab")
+
+    def test_ctrl_still_works_for_others(self):
+        from cruxx_browser import shortcuts
+        self.assertEqual(shortcuts.plain_action("r", shortcuts.CTRL_BIT), "_reload")
+
+    def test_rows_say_super_t(self):
+        from cruxx_browser import shortcuts
+        keys = [k for k, _a in shortcuts.rows()]
+        self.assertIn("Super+T", keys)
+        self.assertNotIn("Ctrl or Super+T", keys)

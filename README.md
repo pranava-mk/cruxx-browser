@@ -55,7 +55,7 @@ It reuses only the design idea and two data lists (ad-blocker domains and select
 
 | Key | Action |
 | --- | --- |
-| Ctrl+T | New tab |
+| Super+T | New tab (Ctrl+T goes to the page) |
 | Ctrl+W | Close tab |
 | Ctrl+Shift+T | Reopen closed tab |
 | Ctrl+L | Show the address field |
