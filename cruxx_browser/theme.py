@@ -245,12 +245,40 @@ paned.cruxx-split > separator {{ background-color: {hairline}; min-width: 5px; m
   border-radius: 12px; color: {muted_ink};
   transition: background-color {quick}, color {quick}; }}
 .cruxx-settings {{ background-color: {background}; }}
-.cruxx-nav {{ background-color: transparent; padding: 14px 8px; }}
-.cruxx-nav row {{ border-radius: 9px; padding: 6px 12px; background-color: transparent;
-  color: {muted_ink}; }}
+.cruxx-rail {{ background-color: {frame}; }}
+.cruxx-nav {{ background-color: transparent; padding: 0 8px 8px 8px; }}
+.cruxx-nav row {{ border-radius: 8px; padding: 0 10px; min-height: 30px;
+  background-color: transparent; color: {muted_ink};
+  transition: background-color {quick}, color {quick}; }}
+.cruxx-nav row.cruxx-navgap {{ min-height: 0; padding: 0; }}
 .cruxx-nav row:hover {{ background-color: {hover}; }}
-.cruxx-nav row:selected {{ background-color: {wash}; }}
-.cruxx-nav row:selected label {{ color: {foreground}; }}
+.cruxx-nav row:selected {{ background-color: {background}; }}
+.cruxx-nav row:selected label, .cruxx-nav row:selected image {{ color: {foreground}; }}
+.cruxx-nav row.empty {{ opacity: 0.4; }}
+.cruxx-railtitle {{ font-size: 13px; font-weight: 600; color: {foreground}; }}
+.cruxx-findfield {{ background-color: {background}; color: {foreground};
+  border: 1px solid {hairline}; border-radius: 8px; min-height: 18px;
+  padding: 3px 8px; font-size: 12.5px; box-shadow: none; }}
+.cruxx-findfield:focus {{ border-color: {accent}; }}
+.cruxx-badge {{ background-color: {background}; color: {foreground}; border-radius: 999px;
+  padding: 0 6px; font-size: 10.5px; font-weight: 500; min-height: 17px; }}
+.cruxx-pagehead {{ font-size: 17px; font-weight: 600; color: {foreground}; }}
+.cruxx-group {{ font-size: 10.5px; font-weight: 600; letter-spacing: 0.4px;
+  color: {muted_ink}; }}
+button.cruxx-grouplink {{ padding: 0; min-height: 0; border: none; }}
+button.cruxx-grouplink:hover {{ background-color: transparent; }}
+button.cruxx-grouplink:hover label, button.cruxx-grouplink:hover image {{ color: {foreground}; }}
+.cruxx-card {{ background-color: {tile}; border: 1px solid {hairline}; border-radius: 12px; }}
+.cruxx-setrow {{ padding: 10px 14px; border-top: 1px solid {hairline};
+  transition: background-color {quick}; }}
+.cruxx-setrow.first {{ border-top-color: transparent; }}
+.cruxx-setrow.lit {{ background-color: {wash}; }}
+.cruxx-setrow.off {{ opacity: 0.5; }}
+.cruxx-rowtitle {{ font-size: 13px; color: {foreground}; }}
+.cruxx-rowdetail {{ font-size: 11.5px; color: {muted_ink}; }}
+.cruxx-pill {{ font-size: 11px; color: {muted_ink}; background-color: {tile};
+  border: 1px solid {hairline}; border-radius: 999px; padding: 2px 9px; }}
+.cruxx-empty {{ font-size: 12.5px; color: {muted_ink}; padding: 14px; }}
 .cruxx-section-title {{ font-size: 20px; font-weight: 600; color: {foreground}; }}
 .cruxx-subtitle {{ font-size: 13px; font-weight: 600; color: {foreground};
   margin-top: 14px; }}

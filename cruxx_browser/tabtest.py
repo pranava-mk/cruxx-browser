@@ -316,7 +316,7 @@ class Driver(BaseDriver):
         win.set_option("reduce_motion", True)
         for text, section in (("themes", "Themes"), ("pass", "Passwords"),
                               ("set them", "Themes"), ("about", "About"),
-                              ("privacy", "Privacy"), ("shortcuts", "Shortcuts"),
+                              ("privacy", "Privacy"), ("shortcuts", "Keyboard & Mouse"),
                               ("tabs", "Tabs"), ("general", "General")):
             rows = self.type_words(text)
             check(rows and rows[0].offer["kind"] == "command", "%r: no command first" % text)

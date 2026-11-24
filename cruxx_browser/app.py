@@ -176,8 +176,15 @@ class CruxxApp(Gtk.Application):
             win.open_peek(win.active, win.active.url)
             if action == "peek-adopt":
                 GLib.timeout_add_seconds(3, lambda: win.adopt_peek() or False)
-        elif action == "settings":
-            win.open_settings("Themes")
+        elif action.startswith("settings"):
+            # "settings-find" types words in the find field. "settings-NAME" opens a page.
+            page = {"settings": "Themes", "settings-find": "General",
+                    "settings-appearance": "Appearance", "settings-privacy": "Privacy",
+                    "settings-spaces": "Spaces & Pins", "settings-keyboard": "Keyboard & Mouse",
+                    "settings-about": "About"}[action]
+            win.open_settings(page)
+            if action == "settings-find":
+                win._settings_win.find_entry.set_text("sleep")
         else:
             win.toggle_float()
             if action == "float-back":
@@ -199,6 +206,10 @@ class CruxxApp(Gtk.Application):
 
         import cairo
         win = self.window
+        # A settings test action takes the picture of the settings window.
+        if (self.opts.test_action or "").startswith("settings") \
+                and getattr(win, "_settings_win", None) is not None:
+            win = win._settings_win
         try:
             # A window on a hidden workspace gets no frame ticks. The layout
             # may be late. Run it by hand.

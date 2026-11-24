@@ -1,4 +1,4 @@
-UNIT_TESTS = test_commands test_omnibox test_store test_shield test_security test_theme test_vault test_motion test_pins test_spaces test_swipe test_tabmenu
+UNIT_TESTS = test_commands test_settingsindex test_omnibox test_store test_shield test_security test_theme test_vault test_motion test_pins test_spaces test_swipe test_tabmenu
 
 .PHONY: test test-unit run package install install-user uninstall-user lint clean
 

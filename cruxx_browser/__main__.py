@@ -22,7 +22,10 @@ def build_parser():
     parser.add_argument("--test-url", help=argparse.SUPPRESS)
     parser.add_argument("--test-sleep", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--test-action", choices=("wall", "peek", "peek-adopt", "float",
-                                                  "float-back", "settings", "pwsave",
+                                                  "float-back", "settings", "settings-find",
+                                                  "settings-appearance", "settings-privacy",
+                                                  "settings-spaces", "settings-keyboard",
+                                                  "settings-about", "pwsave",
                                                   "pwfill", "pin-putdown", "pin-home",
                                                   "pin-everywhere", "swipe", "swipe-new",
                                                   "swipe-back", "swipe-top", "swipe-mid",

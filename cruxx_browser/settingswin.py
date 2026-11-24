@@ -1,24 +1,45 @@
-"""Settings window: a list of sections on the left, the content on the right.
+"""Settings window: pages on the left, a find field above them.
 
-Each control saves through Window.set_option or the Store, and applies at once.
+The pages, groups and rows come from settingsindex.py. The find field filters
+the same list. Each control saves through Window.set_option or the Store, and
+applies at once. A row with a parent shows only while its parent counts.
 """
-
-import os
 
 import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
-from gi.repository import Gdk, Gtk  # noqa: E402
+from gi.repository import Gdk, GLib, Gtk  # noqa: E402
 
-from . import __version__, omnibox, shortcuts, store, wall  # noqa: E402
-from .forms import button, choice, confirm, divider, label, row, switch  # noqa: E402
+from . import __version__, omnibox, settingsindex as index, shortcuts, store, wall  # noqa: E402
+from .forms import button, choice, confirm, label, switch  # noqa: E402
 
-SECTIONS = ("General", "Tabs", "Themes", "Privacy", "Passwords", "Shortcuts", "About")
+# Page titles in the order of the navigation list. Other modules use this.
+SECTIONS = index.PAGE_TITLES
+FIND_PAGE = "Find results"
 PEEK_TEXT = {"alt": "Alt+click", "shift": "Shift+click", "off": "Off"}
 WALL_TEXT = (("off", "Off"), ("omarchy", "Omarchy wallpaper"), ("color", "Colour"),
              ("gradient", "Gradient"), ("picture", "Picture"))
 SLEEP_TEXT = {0: "Never", 15: "15 minutes", 30: "30 minutes", 60: "1 hour",
               120: "2 hours"}
+LIT_MS = 1400
+
+
+def _icon(names):
+    """Return a small image for the first of NAMES that the icon theme has."""
+    theme = Gtk.IconTheme.get_default()
+    for name in names:
+        if theme.has_icon(name):
+            image = Gtk.Image.new_from_icon_name(name, Gtk.IconSize.MENU)
+            image.set_pixel_size(14)
+            return image
+    return None
+
+
+def _page_names(ident):
+    for page_id, _title, icons, _block in index.PAGES:
+        if page_id == ident:
+            return icons
+    return ()
 
 
 class SettingsWindow(Gtk.Window):
@@ -26,131 +47,455 @@ class SettingsWindow(Gtk.Window):
         super().__init__(title="Settings")
         self.win = win
         self.set_transient_for(win)
-        self.set_default_size(800, 560)
+        self.set_default_size(860, 600)
         self.set_type_hint(Gdk.WindowTypeHint.DIALOG)
         self.get_style_context().add_class("cruxx-settings")
+        self.page = "general"
+        self.query = ""
         self.pages = {}
-        self.nav = Gtk.ListBox()
-        self.nav.set_selection_mode(Gtk.SelectionMode.SINGLE)
-        self.nav.get_style_context().add_class("cruxx-nav")
-        for name in SECTIONS:
-            item = Gtk.ListBoxRow()
-            item.name = name
-            item.add(label(name))
-            self.nav.add(item)
-        self.nav.connect("row-selected", self._on_nav)
-        side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        side.get_style_context().add_class("cruxx-sidebar")
-        side.set_size_request(180, -1)
-        side.pack_start(self.nav, True, True, 0)
+        self.scrolls = {}
+        self.rows = {}
+        self.cards = []
+        self._lit_source = 0
+        self.note = label("", "cruxx-note")
+        self._wall_rows = {}
+        self._build_rail()
         self.stack = Gtk.Stack()
-        for name in SECTIONS:
+        self.heading = Gtk.Box(spacing=10)
+        self.heading_icon = Gtk.Box()
+        self.heading_text = label("", "cruxx-pagehead")
+        self.heading.pack_start(self.heading_icon, False, False, 0)
+        self.heading.pack_start(self.heading_text, False, False, 0)
+        self.heading.set_margin_start(24)
+        self.heading.set_margin_top(18)
+        self.heading.set_margin_bottom(14)
+        for page_id, title, _icons, _block in index.PAGES:
             holder = Gtk.ScrolledWindow()
             holder.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-            self.pages[name] = holder
-            self.stack.add_named(holder, name)
-            self._fill(name)
+            self.scrolls[page_id] = holder
+            self.stack.add_named(holder, title)
+            self._fill(page_id)
+        self.found_holder = Gtk.ScrolledWindow()
+        self.found_holder.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.stack.add_named(self.found_holder, FIND_PAGE)
+        right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        right.pack_start(self.heading, False, False, 0)
+        right.pack_start(self.stack, True, True, 0)
         root = Gtk.Box()
-        root.pack_start(side, False, False, 0)
+        root.pack_start(self.rail, False, False, 0)
         split = Gtk.Box()
         split.get_style_context().add_class("cruxx-divider")
         split.set_size_request(1, -1)
         root.pack_start(split, False, False, 0)
-        root.pack_start(self.stack, True, True, 0)
+        root.pack_start(right, True, True, 1)
         self.add(root)
         self.connect("key-press-event", self._on_key)
         root.show_all()
+        self._set_heading()
 
-    def show_section(self, name=None):
-        name = name if name in SECTIONS else "General"
-        self.nav.select_row(self.nav.get_row_at_index(SECTIONS.index(name)))
-        self.present()
+    # ---- the rail ----
+    def _build_rail(self):
+        self.rail = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.rail.get_style_context().add_class("cruxx-rail")
+        self.rail.set_size_request(196, -1)
+        title = label("Settings", "cruxx-railtitle")
+        title.set_margin_start(18)
+        title.set_margin_top(16)
+        title.set_margin_bottom(10)
+        self.rail.pack_start(title, False, False, 0)
+        self.find_entry = Gtk.SearchEntry()
+        self.find_entry.set_placeholder_text("Find a setting")
+        self.find_entry.get_style_context().add_class("cruxx-findfield")
+        self.find_entry.set_margin_start(8)
+        self.find_entry.set_margin_end(8)
+        self.find_entry.set_margin_bottom(10)
+        self.find_entry.connect("search-changed", self._on_find)
+        self.find_entry.connect("stop-search", lambda *_: self._clear_find())
+        self.rail.pack_start(self.find_entry, False, False, 0)
+        self.nav = Gtk.ListBox()
+        self.nav.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        self.nav.get_style_context().add_class("cruxx-nav")
+        self.nav_rows = {}
+        self.badges = {}
+        block = 0
+        for page_id, title_text, icons, page_block in index.PAGES:
+            if page_block != block:
+                block = page_block
+                gap = Gtk.ListBoxRow()
+                gap.set_selectable(False)
+                gap.set_activatable(False)
+                gap.get_style_context().add_class("cruxx-navgap")
+                line = Gtk.Box()
+                line.get_style_context().add_class("cruxx-divider")
+                line.set_size_request(-1, 1)
+                line.set_margin_top(7)
+                line.set_margin_bottom(7)
+                gap.add(line)
+                self.nav.add(gap)
+            item = Gtk.ListBoxRow()
+            item.page_id = page_id
+            box = Gtk.Box(spacing=9)
+            image = _icon(icons)
+            if image is not None:
+                box.pack_start(image, False, False, 0)
+            box.pack_start(label(title_text), True, True, 0)
+            badge = label("", "cruxx-badge")
+            badge.set_no_show_all(True)
+            box.pack_end(badge, False, False, 0)
+            item.add(box)
+            self.badges[page_id] = badge
+            self.nav_rows[page_id] = item
+            self.nav.add(item)
+        self.nav.connect("row-selected", self._on_nav)
+        self.rail.pack_start(self.nav, True, True, 0)
 
     def _on_nav(self, _list, item):
-        if item is not None:
-            self.stack.set_visible_child_name(item.name)
+        page_id = getattr(item, "page_id", None) if item is not None else None
+        if page_id is None:
+            return
+        if self.query:
+            self.find_entry.set_text("")
+            self.query = ""
+        self.page = page_id
+        self.stack.set_visible_child_name(index.page_title(page_id))
+        self._set_heading()
 
+    def show_section(self, name=None):
+        page_id = index.page_named(name) or self.page or "general"
+        self._clear_find()
+        self.nav.select_row(self.nav_rows[page_id])
+        self.page = page_id
+        self.stack.set_visible_child_name(index.page_title(page_id))
+        self._set_heading()
+        self.present()
+
+    def _set_heading(self):
+        for child in self.heading_icon.get_children():
+            child.destroy()
+        if self.query:
+            self.heading_text.set_text("Settings matching “%s”" % self.query)
+            return
+        image = _icon(_page_names(self.page))
+        if image is not None:
+            self.heading_icon.add(image)
+            image.show()
+        self.heading_text.set_text(index.page_title(self.page))
+
+    # ---- keys ----
     def _on_key(self, _w, event):
+        ctrl = event.state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SUPER_MASK
+                              | Gdk.ModifierType.MOD4_MASK)
         if event.keyval == Gdk.KEY_Escape:
+            if self.query:
+                self._clear_find()
+                return True
             self.destroy()
             return True
-        # Ctrl+1 to Ctrl+5 go to a section.
-        if event.state & Gdk.ModifierType.CONTROL_MASK and 49 <= event.keyval < 49 + len(SECTIONS):
-            self.show_section(SECTIONS[event.keyval - 49])
+        if ctrl and event.keyval in (Gdk.KEY_f, Gdk.KEY_F):
+            self.find_entry.grab_focus()
+            self.find_entry.select_region(0, -1)
+            return True
+        # Ctrl+1 to Ctrl+9 go to a page.
+        if ctrl and 49 <= event.keyval <= 57 and event.keyval - 49 < len(index.PAGES):
+            self.show_section(index.PAGE_IDS[event.keyval - 49])
             return True
         return False
 
-    def _fill(self, name):
-        holder = self.pages[name]
+    # ---- finding ----
+    def _clear_find(self):
+        if self.find_entry.get_text():
+            self.find_entry.set_text("")
+        if self.query:
+            self.query = ""
+            self._leave_find()
+
+    def _leave_find(self):
+        for page_id, badge in self.badges.items():
+            badge.hide()
+            self.nav_rows[page_id].get_style_context().remove_class("empty")
+        self.nav.select_row(self.nav_rows[self.page])
+        self.stack.set_visible_child_name(index.page_title(self.page))
+        self._set_heading()
+
+    def _on_find(self, entry):
+        text = " ".join(entry.get_text().split())
+        if text == self.query:
+            return
+        self.query = text
+        if not text:
+            self._leave_find()
+            return
+        found = index.find(text)
+        counts = index.result_counts(found)
+        for page_id, badge in self.badges.items():
+            count = counts.get(page_id, 0)
+            badge.set_text(str(count))
+            badge.set_visible(count > 0)
+            context = self.nav_rows[page_id].get_style_context()
+            (context.remove_class if count else context.add_class)("empty")
+        self.nav.unselect_all()
+        self._show_found(found)
+        self.stack.set_visible_child_name(FIND_PAGE)
+        self._set_heading()
+
+    def _show_found(self, found):
+        for child in self.found_holder.get_children():
+            child.destroy()
+        self._drop_rows("found")
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=22)
+        body.set_border_width(24)
+        body.set_margin_top(0)
+        if not found:
+            card = self._card()
+            card.pack_start(label("No setting called that. Try other words, like dark, tabs "
+                                  "or video.", "cruxx-empty", wrap=True), False, False, 0)
+            body.pack_start(card, False, False, 0)
+        settings = [i for i in found if i.kind != index.NOTE]
+        notes = [i for i in found if i.kind == index.NOTE]
+        for grp in index.GROUPS:
+            rows = [i for i in settings if i.group == grp.id]
+            if not rows:
+                continue
+            body.pack_start(self._group_link(grp, rows[0]), False, False, 0)
+            body.pack_start(self._card_of(rows, "found"), False, False, 0)
+        if notes:
+            head = Gtk.Box(spacing=6)
+            image = _icon(("emblem-ok-symbolic",))
+            if image is not None:
+                head.pack_start(image, False, False, 0)
+            head.pack_start(label("Always on, nothing to set", "cruxx-group"), False, False, 0)
+            body.pack_start(head, False, False, 0)
+            body.pack_start(self._card_of(notes, "found"), False, False, 0)
+        self.found_holder.add(body)
+        self.found_holder.show_all()
+        self._refresh("found")
+
+    def _group_link(self, grp, first):
+        page = index.page_title(grp.page)
+        link = Gtk.Button()
+        link.set_relief(Gtk.ReliefStyle.NONE)
+        link.get_style_context().add_class("cruxx-grouplink")
+        box = Gtk.Box(spacing=6)
+        image = _icon(grp.icons)
+        if image is not None:
+            box.pack_start(image, False, False, 0)
+        box.pack_start(label("%s  ›  %s" % (page, grp.title), "cruxx-group"),
+                       False, False, 0)
+        link.add(box)
+        link.set_halign(Gtk.Align.START)
+        link.set_tooltip_text("Open %s at %s" % (page, grp.title))
+        link.connect("clicked", lambda *_: self.go_to(grp.page, first.id))
+        return link
+
+    def go_to(self, page_id, item_id=None):
+        """Open page PAGE_ID. Light the row ITEM_ID for a moment."""
+        self.query = ""
+        self.find_entry.set_text("")
+        self.show_section(page_id)
+        if item_id is None:
+            return
+        entry = self.rows.get(("page", item_id))
+        if entry is None:
+            return
+        widget = entry[0]
+        widget.get_style_context().add_class("lit")
+        GLib.idle_add(self._scroll_to, page_id, widget)
+        if self._lit_source:
+            GLib.source_remove(self._lit_source)
+        self._lit_source = GLib.timeout_add(LIT_MS, self._unlight, widget)
+
+    def _scroll_to(self, page_id, widget):
+        holder = self.scrolls[page_id]
+        child = holder.get_child()
+        if child is None or not widget.get_mapped():
+            return False
+        child = child.get_child() if isinstance(child, Gtk.Viewport) else child
+        point = widget.translate_coordinates(child, 0, 0)
+        if point is not None:
+            adjustment = holder.get_vadjustment()
+            adjustment.set_value(max(0, point[1] - 40))
+        return False
+
+    def _unlight(self, widget):
+        self._lit_source = 0
+        widget.get_style_context().remove_class("lit")
+        return False
+
+    # ---- pages ----
+    def _fill(self, page_id):
+        holder = self.scrolls[page_id]
+        adjustment = holder.get_vadjustment()
+        keep = adjustment.get_value() if holder.get_child() is not None else 0
         for child in holder.get_children():
             child.destroy()
-        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        page.set_border_width(28)
-        page.pack_start(label(name, "cruxx-section-title"), False, False, 8)
-        getattr(self, "_page_" + name.lower())(page)
-        holder.add(page)
+        self._drop_rows("page", page_id)
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=22)
+        body.set_border_width(24)
+        body.set_margin_top(0)
+        shown = index.visible_groups(page_id)
+        if not shown:
+            card = self._card()
+            card.pack_start(label("Nothing to set here yet.", "cruxx-empty"), False, False, 0)
+            body.pack_start(card, False, False, 0)
+        for grp in shown:
+            block = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            head = Gtk.Box(spacing=6)
+            image = _icon(grp.icons)
+            if image is not None:
+                head.pack_start(image, False, False, 0)
+            head.pack_start(label(grp.title, "cruxx-group"), False, False, 0)
+            head.set_margin_start(2)
+            block.pack_start(head, False, False, 0)
+            block.pack_start(self._card_of(index.items_in(grp.id), "page", page_id), False,
+                             False, 0)
+            body.pack_start(block, False, False, 0)
+        if page_id == "privacy":
+            self.note = label(self.note.get_text(), "cruxx-note")
+            body.pack_start(self.note, False, False, 0)
+        if page_id == "passwords" and self.win.passwords.notice():
+            body.pack_start(label(self.win.passwords.notice(), "cruxx-note", wrap=True),
+                            False, False, 0)
+        holder.add(body)
         holder.show_all()
+        self._refresh("page")
+        if keep:
+            GLib.idle_add(adjustment.set_value, keep)
 
-    def _add(self, page, widget):
-        page.pack_start(widget, False, False, 0)
-        page.pack_start(divider(), False, False, 0)
+    def _drop_rows(self, scope, page_id=None):
+        self.rows = {key: value for key, value in self.rows.items()
+                     if not (key[0] == scope and (page_id is None or value[2] == page_id))}
+        self.cards = [c for c in self.cards
+                      if not (c[1] == scope and (page_id is None or c[2] == page_id))]
 
+    def _card(self):
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        card.get_style_context().add_class("cruxx-card")
+        return card
+
+    def _card_of(self, items, scope, page_id=None):
+        card = self._card()
+        rows = []
+        for it in items:
+            widget = self._row(it)
+            card.pack_start(widget, False, False, 0)
+            rows.append((widget, it))
+            self.rows[(scope, it.id)] = (widget, it, page_id)
+        self.cards.append((card, scope, page_id, rows))
+        return card
+
+    def _refresh(self, scope):
+        """Show the rows that count. Mark the first visible row of each card."""
+        settings = self.win.store.settings
+        for card, card_scope, _page, rows in self.cards:
+            if card_scope != scope:
+                continue
+            first = True
+            for widget, it in rows:
+                counts = index.applies(it, settings)
+                context = widget.get_style_context()
+                if scope == "found":
+                    widget.set_visible(True)
+                    widget.set_sensitive(counts)
+                    (context.remove_class if counts else context.add_class)("off")
+                else:
+                    widget.set_visible(counts)
+                    widget.set_sensitive(True)
+                if widget.get_visible():
+                    (context.add_class if first else context.remove_class)("first")
+                    first = False
+
+    def _changed(self):
+        """A setting changed. Show or hide the rows that depend on it."""
+        self._refresh("page")
+        self._refresh("found")
+
+    def _row(self, it):
+        """Return the row widget: title and detail, and the control."""
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.get_style_context().add_class("cruxx-setrow")
+        top = Gtk.Box(spacing=12)
+        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        text.pack_start(label(it.title, "cruxx-rowtitle", wrap=True), False, False, 0)
+        if it.detail:
+            text.pack_start(label(it.detail, "cruxx-rowdetail", wrap=True), False, False, 0)
+        top.pack_start(text, True, True, 0)
+        box.pack_start(top, False, False, 0)
+        if it.kind == index.NOTE:
+            pill = label(it.pill, "cruxx-pill")
+            pill.set_valign(Gtk.Align.CENTER)
+            top.pack_end(pill, False, False, 0)
+            return box
+        control = self._control(it)
+        if control is None:
+            return box
+        if it.kind == index.WIDE:
+            control.set_halign(Gtk.Align.FILL)
+            box.pack_start(control, False, False, 0)
+        else:
+            control.set_valign(Gtk.Align.CENTER)
+            top.pack_end(control, False, False, 0)
+        return box
+
+    # ---- controls ----
     def _opt(self, key):
         return self.win.store.settings[key]
 
-    def _bool(self, page, key, title, note=None):
-        self._add(page, row(title, switch(
-            self._opt(key), lambda on: self.win.set_option(key, on)), note))
+    def _set(self, key, value):
+        self.win.set_option(key, value)
+        self._changed()
 
-    # sections
-    def _page_general(self, page):
+    def _control(self, it):
+        method = getattr(self, "_c_" + it.id.replace(".", "_"), None)
+        if method is not None:
+            return method()
+        if len(it.keys) == 1 and isinstance(store.DEFAULT_SETTINGS.get(it.keys[0]), bool):
+            key = it.keys[0]
+            return switch(self._opt(key), lambda on: self._set(key, on))
+        return None
+
+    def _c_search_engine(self):
         engines = [(name, omnibox.engine_label(name)) for name in store.ENGINES]
-        self._add(page, row("Search engine", choice(
-            engines, self._opt("engine"),
-            lambda v: self.win.set_option("engine", v))))
-        self._bool(page, "restore_session", "Restore last session",
-                   "Open the tabs of the last session at start.")
-        self._add(page, row("Tabs side", choice(
-            [("left", "Left"), ("top", "Top")], self.win.side, self.win.set_side)))
-        self._bool(page, "reduce_motion", "Reduce animations",
-                   "Show changes at once, with no slides or fades. "
-                   "The system setting for animations also turns them off.")
+        return choice(engines, self._opt("engine"), lambda v: self._set("engine", v))
 
-    def _page_tabs(self, page):
+    def _c_tabs_layout(self):
+        return choice([("left", "Left"), ("top", "Top")], self.win.side, self.win.set_side)
+
+    def _c_tabs_sleep(self):
         current = self._opt("sleep_after_min")
         items = [(str(m), SLEEP_TEXT[m]) for m in store.SLEEP_CHOICES]
         if current not in store.SLEEP_CHOICES:
             items.append((str(int(current)), "%d minutes" % current))
-        self._add(page, row("Sleep tabs after", choice(
-            items, str(int(current)),
-            lambda v: self.win.set_option("sleep_after_min", int(v))),
-            "A tab that you did not use frees its web process."))
-        self._bool(page, "sleep_pinned", "Let pinned tabs sleep")
-        self._bool(page, "pins_go_home", "Pins go back to their page when closed",
-                   "Closing a pin puts it down. It wakes on the page it was pinned at.")
-        self._bool(page, "pins_everywhere", "Show pins in every space",
-                   "The pins of the first space show in all spaces.")
-        self._bool(page, "space_buttons", "One button per space",
-                   "Show a button for each space at the foot, in place of the one dot.")
-        self._bool(page, "keep_awake_enabled", "Offer keep-awake for sites",
-                   "Shows Keep This Site Awake in the menu and the site card.")
-        self._bool(page, "split_enabled", "Split View",
-                   "Show two pages side by side.")
-        self._add(page, row("Peek", choice(
-            [(k, PEEK_TEXT[k]) for k in store.PEEK_MODIFIERS], self._opt("peek_modifier"),
-            lambda v: self.win.set_option("peek_modifier", v)),
-            "Hold this key and click a link to preview it in a card."))
+        return choice(items, str(int(current)),
+                      lambda v: self._set("sleep_after_min", int(v)))
 
+    def _c_links_peek(self):
+        return choice([(k, PEEK_TEXT[k]) for k in store.PEEK_MODIFIERS],
+                      self._opt("peek_modifier"),
+                      lambda v: self._set("peek_modifier", v))
+
+    def _c_passwords_open(self):
+        return button("Open passwords", self.win.open_passwords)
+
+    def _c_clear_history(self):
+        return button("Clear history", self._clear_history)
+
+    def _c_clear_cookies(self):
+        return button("Clear cookies and site data…", self._clear_data)
+
+    def _c_clear_hidden(self):
+        return button("Clear hidden-element rules", self._clear_hidden)
+
+    # The wall rows: one choice, then the rows of the chosen kind.
     def _wall_set(self, **changes):
         spec = dict(self._opt("wall"))
         spec.update(changes)
         self.win.set_option("wall", spec)
-        self._wall_sensitive()
+        self._wall_visible()
 
-    def _wall_sensitive(self):
+    def _wall_visible(self):
         kind = self._opt("wall")["kind"]
         for name, widget in self._wall_rows.items():
-            widget.set_sensitive(kind == name)
+            widget.set_visible(kind == name)
 
     def _color_button(self, key):
         widget = Gtk.ColorButton()
@@ -160,14 +505,24 @@ class SettingsWindow(Gtk.Window):
         widget.connect("color-set", lambda w: self._wall_set(**{key: _hex(w.get_rgba())}))
         return widget
 
-    def _page_themes(self, page):
+    def _line(self, text, control, note=None):
+        box = Gtk.Box(spacing=12)
+        words = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        words.pack_start(label(text, "cruxx-rowtitle", wrap=True), False, False, 0)
+        if note:
+            words.pack_start(label(note, "cruxx-rowdetail", wrap=True), False, False, 0)
+        box.pack_start(words, True, True, 0)
+        control.set_valign(Gtk.Align.CENTER)
+        box.pack_end(control, False, False, 0)
+        return box
+
+    def _c_home_theme(self):
         spec = self._opt("wall")
-        self._wall_rows = {}
-        self._add(page, row("Wall behind a blank tab", choice(
-            list(WALL_TEXT), spec["kind"], lambda v: self._wall_set(kind=v)),
-            "Draws once and is kept. It costs nothing while you browse."))
-        rows = {}
-        rows["color"] = row("Colour", self._color_button("color"))
+        holder = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        holder.pack_start(self._line("Style", choice(
+            list(WALL_TEXT), spec["kind"], lambda v: self._wall_set(kind=v))),
+            False, False, 0)
+        rows = {"color": self._line("Colour", self._color_button("color"))}
         gradient = Gtk.Box(spacing=8)
         gradient.pack_start(self._color_button("from"), False, False, 0)
         gradient.pack_start(self._color_button("to"), False, False, 0)
@@ -176,7 +531,7 @@ class SettingsWindow(Gtk.Window):
         angle.set_tooltip_text("Angle in degrees. 0 goes up, 90 goes right.")
         angle.connect("value-changed", lambda w: self._wall_set(angle=int(w.get_value())))
         gradient.pack_start(angle, False, False, 0)
-        rows["gradient"] = row("Gradient: two colours and an angle", gradient)
+        rows["gradient"] = self._line("Gradient: two colours and an angle", gradient)
         chooser = Gtk.FileChooserButton(
             title="Choose a picture", action=Gtk.FileChooserAction.OPEN)
         images = Gtk.FileFilter()
@@ -185,100 +540,94 @@ class SettingsWindow(Gtk.Window):
         chooser.add_filter(images)
         if spec["picture"]:
             chooser.set_filename(spec["picture"])
-        chooser.connect("file-set", lambda w: self._wall_set(
-            picture=w.get_filename() or ""))
+        chooser.connect("file-set", lambda w: self._wall_set(picture=w.get_filename() or ""))
         chooser.set_size_request(220, -1)
-        rows["picture"] = row("Picture", chooser,
-                              "A picture file up to 50 MB. A bad file turns the wall off.")
+        rows["picture"] = self._line(
+            "Picture", chooser, "A picture file up to 50 MB. A bad file turns the wall off.")
+        self._wall_rows = {}
         for name in ("color", "gradient", "picture"):
-            self._add(page, rows[name])
+            holder.pack_start(rows[name], False, False, 0)
             self._wall_rows[name] = rows[name]
-        self._wall_sensitive()
+        holder.show_all()
+        self._wall_visible()
+        holder.connect("map", lambda *_: self._wall_visible())
+        return holder
 
-    def _page_privacy(self, page):
-        self._bool(page, "shield_enabled", "Ad and tracker shield",
-                   "Blocks ads and trackers on all sites.")
-        paused = self._opt("shield_paused_hosts")
-        self._add(page, label("Sites where the shield is paused", "cruxx-subtitle"))
-        for host in list(paused) or [None]:
-            if host is None:
-                self._add(page, row("None", None))
-                continue
-            self._add(page, self._item(host, lambda h=host: self._unpause(h)))
-        self._add(page, label("Remembered permissions", "cruxx-subtitle"))
+    def _list(self, entries, empty, remove_text="Remove"):
+        """Return a box of rows. ENTRIES is a list of (text, note, callback)."""
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        if not entries:
+            box.pack_start(label(empty, "cruxx-rowdetail"), False, False, 0)
+        for text, note, callback in entries:
+            box.pack_start(self._line(text, button(remove_text, callback), note),
+                           False, False, 0)
+        return box
+
+    def _c_shield_paused(self):
+        entries = [(host, None, lambda h=host: self._unpause(h))
+                   for host in self._opt("shield_paused_hosts")]
+        return self._list(entries, "None")
+
+    def _c_privacy_forget(self):
         perms = self._opt("permissions")
-        for origin in list(perms) or [None]:
-            if origin is None:
-                self._add(page, row("None", None))
-                continue
+        entries = []
+        for origin in perms:
             kinds = ", ".join("%s: %s" % (k, "allow" if v else "deny")
                               for k, v in sorted(perms[origin].items()))
-            self._add(page, self._item(origin, lambda o=origin: self._forget(o), kinds))
-        self._add(page, label("Clear data", "cruxx-subtitle"))
-        self.note = label("", "cruxx-note")
-        self._add(page, row("History", button("Clear history", self._clear_history)))
-        self._add(page, row("Cookies and site data", button(
-            "Clear cookies and site data…", self._clear_data),
-            "Removes cookies, storage, and caches of all sites."))
-        self._add(page, row("Hidden elements", button(
-            "Clear hidden-element rules", self._clear_hidden)))
-        page.pack_start(self.note, False, False, 6)
+            entries.append((origin, kinds, lambda o=origin: self._forget(o)))
+        return self._list(entries, "None")
 
-    def _page_passwords(self, page):
-        manager = self.win.passwords
-        self._bool(page, "passwords_enabled", "Offer to save passwords",
-                   "Asks after a sign-in worked. The browser never fills a field by itself.")
-        if manager.notice():
-            self._add(page, label(manager.notice(), "cruxx-note", wrap=True))
-        self._add(page, row("Saved passwords", button(
-            "Open passwords", self.win.open_passwords),
-            "Stored in the system keyring. Shortcut: Ctrl+Alt+L."))
-        self._add(page, label("Sites where the browser does not offer to save", "cruxx-subtitle"))
-        for origin in list(self._opt("password_never")) or [None]:
-            if origin is None:
-                self._add(page, row("None", None))
-                continue
-            self._add(page, self._item(origin, lambda o=origin: self._allow_offers(o)))
+    def _c_passwords_never(self):
+        entries = [(origin, None, lambda o=origin: self._allow_offers(o))
+                   for origin in self._opt("password_never")]
+        return self._list(entries, "None")
 
+    def _c_shortcuts_table(self):
+        grid = Gtk.Grid(column_spacing=24, row_spacing=7)
+        for number, (keys, action) in enumerate(shortcuts.rows()):
+            grid.attach(label(keys, "cruxx-key"), 0, number, 1, 1)
+            grid.attach(label(action, "muted", wrap=True), 1, number, 1, 1)
+        if self.win.opts.dev:
+            grid.attach(label("F12: Web inspector (--dev)", "cruxx-note"), 0, 9999, 2, 1)
+        return grid
+
+    def _c_about_version(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        for text in ("Version " + __version__,
+                     "Design from Search by Office Commun (MIT)",
+                     "No telemetry. The app makes no network requests by itself."):
+            box.pack_start(label(text, "muted", wrap=True), False, False, 0)
+        return box
+
+    def _c_about_folders(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        for title, path in (("Data", store.data_dir()), ("Config", store.config_dir()),
+                            ("Cache", store.cache_dir())):
+            box.pack_start(label(title, "cruxx-note"), False, False, 0)
+            box.pack_start(label(path, "muted", ellipsize=True, selectable=True),
+                           False, False, 2)
+        return box
+
+    # ---- actions ----
     def refresh_passwords(self):
-        self._fill("Passwords")
+        self._fill("passwords")
+        if self.query:
+            self._rebuild_found()
+
+    def _rebuild_found(self):
+        text = self.query
+        self.query = ""
+        self.find_entry.set_text(text)
+
+    def _say(self, text):
+        self.note.set_text(text)
 
     def _allow_offers(self, origin):
         try:
             self.win.store.remove_password_never(origin)
         except OSError:
             pass
-        self._fill("Passwords")
-
-    def _item(self, text, remove, note=None):
-        return row(text, button("Remove", remove), note)
-
-    def _page_shortcuts(self, page):
-        grid = Gtk.Grid(column_spacing=24, row_spacing=7)
-        for index, (keys, action) in enumerate(shortcuts.rows()):
-            grid.attach(label(keys, "cruxx-key"), 0, index, 1, 1)
-            grid.attach(label(action, "muted", wrap=True), 1, index, 1, 1)
-        page.pack_start(grid, False, False, 0)
-        if self.win.opts.dev:
-            page.pack_start(label("F12: Web inspector (--dev)", "cruxx-note"),
-                            False, False, 8)
-
-    def _page_about(self, page):
-        page.pack_start(label("cruxx browser", "cruxx-subtitle"), False, False, 0)
-        for text in ("Version " + __version__,
-                     "Design from Search by Office Commun (MIT)",
-                     "No telemetry. The app makes no network requests by itself."):
-            page.pack_start(label(text, "muted", wrap=True), False, False, 3)
-        page.pack_start(label("Data folders", "cruxx-subtitle"), False, False, 10)
-        for title, path in (("Data", store.data_dir()), ("Config", store.config_dir()),
-                            ("Cache", store.cache_dir())):
-            page.pack_start(label(title, "cruxx-note"), False, False, 0)
-            page.pack_start(label(path, "muted", ellipsize=True, selectable=True),
-                            False, False, 2)
-
-    # actions
-    def _say(self, text):
-        self.note.set_text(text)
+        self.refresh_passwords()
 
     def _unpause(self, host):
         try:
@@ -288,14 +637,14 @@ class SettingsWindow(Gtk.Window):
         for tab in self.win.all_tabs():
             if tab.view is not None:
                 tab.tune_shield(tab.host)
-        self._fill("Privacy")
+        self._fill("privacy")
 
     def _forget(self, origin):
         try:
             self.win.store.forget_permission(origin)
         except OSError:
             pass
-        self._fill("Privacy")
+        self._fill("privacy")
 
     def _clear_history(self):
         self.win.store.clear_history()

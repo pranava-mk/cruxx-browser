@@ -8,7 +8,7 @@ A command row is a dict with kind "command", a label, and either a
 "section" (a settings section) or a "method" (a Window method).
 """
 
-from . import omnibox, shortcuts
+from . import omnibox, settingsindex, shortcuts
 
 # A command needs this many typed letters. A shorter word is only a search.
 MIN_CHARS = 3
@@ -16,17 +16,25 @@ MIN_CHARS = 3
 MAX_COMMANDS = 4
 SETTINGS = "Settings › "
 
-# (section, extra words). The section name is always a word.
-SECTION_WORDS = (
-    ("General", ("settings", "preferences", "search engine", "restore session")),
-    ("Tabs", ("sleep", "split view", "pins", "peek")),
-    ("Themes", ("wall", "wallpaper", "background", "appearance")),
-    ("Privacy", ("clear history", "clear data", "cookies", "shield", "ad blocker",
-                 "permissions")),
-    ("Passwords", ("keyring", "never save")),
-    ("Shortcuts", ("keyboard", "keys", "hotkeys")),
-    ("About", ("version", "data folders")),
-)
+# Extra words for each settings page. The page title is always a word.
+SECTION_WORDS = {
+    "General": ("settings", "preferences", "default browser", "quit"),
+    "Appearance": ("look", "dark mode", "light mode", "motion", "animations",
+                   "reduce animations", "glass", "tab bar", "sidebar", "layout"),
+    "Themes": ("wall", "wallpaper", "background", "home background"),
+    "Tabs": ("sleep", "memory", "new tab position", "keep awake", "split view"),
+    "Browsing": ("search engine", "search", "zoom", "video", "reading mode",
+                 "links", "pages"),
+    "Spaces & Pins": ("spaces", "pins", "space buttons", "restore session",
+                      "session", "startup"),
+    "Passwords": ("keyring", "never save", "sign-ins"),
+    "Privacy": ("clear history", "clear data", "cookies", "shield", "ad blocker",
+                "permissions", "tracking", "proxy"),
+    "Extensions": ("add-ons", "plugins"),
+    "Keyboard & Mouse": ("shortcuts", "keyboard", "keys", "hotkeys", "mouse",
+                         "peek", "trackpad"),
+    "About": ("version", "data folders"),
+}
 
 # (title, Window method, extra words, needs a page).
 ACTIONS = (
@@ -60,7 +68,8 @@ def key_of(method):
 
 def _build():
     out = []
-    for section, words in SECTION_WORDS:
+    for section in settingsindex.PAGE_TITLES:
+        words = SECTION_WORDS.get(section, ())
         out.append({"kind": "command", "label": SETTINGS + section, "section": section,
                     "method": None, "symbol": "sliders", "needs_page": False,
                     "names": (section.lower(), SETTINGS.replace("›", "").strip().lower()
