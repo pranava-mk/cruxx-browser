@@ -5,12 +5,15 @@ the same list. Each control saves through Window.set_option or the Store, and
 applies at once. A row with a parent shows only while its parent counts.
 """
 
+import threading
+
 import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
-from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
-from . import __version__, omnibox, settingsindex as index, shortcuts, store, wall  # noqa: E402
+from . import (__version__, defaults, importer, omnibox, settingsindex as index,  # noqa: E402
+               shortcuts, store, wall, webmail)
 from .forms import button, choice, confirm, label, switch  # noqa: E402
 
 # Page titles in the order of the navigation list. Other modules use this.
@@ -22,6 +25,9 @@ WALL_TEXT = (("off", "Off"), ("omarchy", "Omarchy wallpaper"), ("color", "Colour
 SLEEP_TEXT = {0: "Never", 15: "15 minutes", 30: "30 minutes", 60: "1 hour",
               120: "2 hours"}
 LIT_MS = 1400
+LOOK_TEXT = (("system", "Omarchy theme"), ("light", "Light"), ("dark", "Dark"))
+GLYPH_TEXT = (("icon", "Icon of the site"), ("letters", "A letter"))
+SLIDER_DELAY_MS = 200
 
 
 def _icon(names):
@@ -91,6 +97,8 @@ class SettingsWindow(Gtk.Window):
         self.add(root)
         self.connect("key-press-event", self._on_key)
         root.show_all()
+        # show_all shows the rows that do not count. Hide them again.
+        self._changed()
         self._set_heading()
 
     # ---- the rail ----
@@ -472,6 +480,171 @@ class SettingsWindow(Gtk.Window):
         return choice([(k, PEEK_TEXT[k]) for k in store.PEEK_MODIFIERS],
                       self._opt("peek_modifier"),
                       lambda v: self._set("peek_modifier", v))
+
+    def _c_look(self):
+        return choice(list(LOOK_TEXT), self._opt("look"), lambda v: self._set("look", v))
+
+    def _c_glyph(self):
+        return choice(list(GLYPH_TEXT), self._opt("glyph"), lambda v: self._set("glyph", v))
+
+    def _c_mail_webmail(self):
+        return choice([(k, webmail.TITLES[k]) for k in webmail.PROVIDERS],
+                      self._opt("mail_webmail"), lambda v: self._set("mail_webmail", v))
+
+    def _slider(self, key):
+        """Return a 0 to 1 slider for the setting KEY. It saves after a short pause."""
+        scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 1, 0.05)
+        scale.set_draw_value(False)
+        scale.set_value(self._opt(key))
+        scale.set_size_request(180, -1)
+        state = {"source": 0}
+
+        def save():
+            state["source"] = 0
+            self._set(key, round(scale.get_value(), 2))
+            return False
+
+        def moved(_scale):
+            if state["source"]:
+                GLib.source_remove(state["source"])
+            state["source"] = GLib.timeout_add(SLIDER_DELAY_MS, save)
+
+        scale.connect("value-changed", moved)
+        scale.connect("destroy", lambda *_: state["source"] and GLib.source_remove(state["source"]))
+        return scale
+
+    def _c_window_glass_clear(self):
+        return self._slider("window_glass_clear")
+
+    def _c_window_glass_grain(self):
+        return self._slider("window_glass_grain")
+
+    # Default browser and default mail handler: xdg-settings and xdg-mime.
+    @staticmethod
+    def _run(argv, done):
+        """Run ARGV with no shell. Call DONE(ok, output) on the main loop."""
+        try:
+            proc = Gio.Subprocess.new(
+                argv, Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE)
+        except GLib.Error:
+            done(False, "")
+            return
+
+        def finished(_proc, result):
+            try:
+                _ok, out, _err = proc.communicate_utf8_finish(result)
+            except GLib.Error:
+                done(False, "")
+                return
+            done(proc.get_successful(), out or "")
+
+        proc.communicate_utf8_async(None, None, finished)
+
+    def _default_row(self, get, make, ours_text, other_text):
+        box = Gtk.Box(spacing=10)
+        status = label("", "cruxx-rowdetail")
+        action = button("Make default", lambda: None)
+        box.pack_start(status, False, False, 0)
+        box.pack_start(action, False, False, 0)
+        if not defaults.desktop_installed():
+            status.set_text("Not installed. Run make install-user first.")
+            action.set_sensitive(False)
+            return box
+
+        def show(ok, out):
+            if status.get_parent() is None:
+                return
+            ours = ok and defaults.is_ours(out)
+            status.set_text(ours_text if ours else other_text)
+            action.set_sensitive(not ours)
+
+        def check():
+            self._run(get(), show)
+
+        def make_it():
+            action.set_sensitive(False)
+            self._run(make(), lambda ok, _out: check() if ok else status.set_text(
+                "Could not set it."))
+
+        action.connect("clicked", lambda *_: make_it())
+        check()
+        return box
+
+    def _c_general_default(self):
+        return self._default_row(defaults.browser_get, defaults.browser_set,
+                                 "This browser is the default", "Another browser is the default")
+
+    def _c_mail_default(self):
+        return self._default_row(defaults.mail_get, defaults.mail_set,
+                                 "This browser opens email links", "Another app opens email links")
+
+    # Bring things over: bookmarks and history of other browsers on this computer.
+    def _c_general_import(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        sources = importer.find_sources()
+        top = Gtk.Box(spacing=8)
+        pick = Gtk.ComboBoxText()
+        for number, source in enumerate(sources):
+            pick.append(str(number), source["name"])
+        if sources:
+            pick.set_active(0)
+        else:
+            pick.append("none", "No other browser found")
+            pick.set_active(0)
+            pick.set_sensitive(False)
+        status = label("", "cruxx-rowdetail", wrap=True)
+        go = button("Import", lambda: None)
+        go.set_sensitive(bool(sources))
+        file_button = button("Bookmarks file…", lambda: None)
+        top.pack_start(pick, True, True, 0)
+        top.pack_start(go, False, False, 0)
+        top.pack_start(file_button, False, False, 0)
+        box.pack_start(top, False, False, 0)
+        box.pack_start(status, False, False, 0)
+
+        def apply(bookmarks, history):
+            try:
+                added, merged = self.win.store.import_entries(bookmarks, history)
+            except OSError:
+                status.set_text("Could not save the imported data.")
+                return False
+            status.set_text("Added %d bookmarks and %d history entries." % (added, merged))
+            if self.win.panel.is_open():
+                self.win.panel.populate()
+            go.set_sensitive(bool(sources))
+            return False
+
+        def work(source):
+            marks, visits = importer.read_source(source)
+            GLib.idle_add(apply, marks, visits)
+
+        def start(*_):
+            number = pick.get_active_id()
+            if number is None or not number.isdigit() or int(number) >= len(sources):
+                return
+            go.set_sensitive(False)
+            status.set_text("Reading…")
+            threading.Thread(target=work, args=(sources[int(number)],), daemon=True).start()
+
+        def choose(*_):
+            chooser = Gtk.FileChooserNative.new(
+                "Choose a bookmarks file", self, Gtk.FileChooserAction.OPEN, "Open", "Cancel")
+            filt = Gtk.FileFilter()
+            filt.set_name("Bookmarks (HTML)")
+            filt.add_pattern("*.html")
+            filt.add_pattern("*.htm")
+            chooser.add_filter(filt)
+            if chooser.run() == Gtk.ResponseType.ACCEPT:
+                marks = importer.read_html_file(chooser.get_filename() or "")
+                if marks:
+                    apply(marks, [])
+                else:
+                    status.set_text("No bookmarks found in that file.")
+            chooser.destroy()
+
+        go.connect("clicked", start)
+        file_button.connect("clicked", choose)
+        return box
 
     def _c_passwords_open(self):
         return button("Open passwords", self.win.open_passwords)

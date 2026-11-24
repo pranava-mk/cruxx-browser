@@ -23,7 +23,7 @@ def build_parser():
     parser.add_argument("--test-sleep", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--test-action", choices=("wall", "peek", "peek-adopt", "float",
                                                   "float-back", "settings", "settings-find",
-                                                  "settings-appearance", "settings-privacy",
+                                                  "settings-appearance", "settings-general", "settings-privacy",
                                                   "settings-spaces", "settings-keyboard",
                                                   "settings-about", "pwsave",
                                                   "pwfill", "pin-putdown", "pin-home",
@@ -32,7 +32,8 @@ def build_parser():
                                                   "space-signins", "space-look",
                                                   "tab-menu", "tab-mute", "tab-move",
                                                   "tab-split", "tab-close",
-                                                  "blank-field", "address-commands"),
+                                                  "blank-field", "address-commands",
+                                                  "look-dusk", "look-misc"),
                         help=argparse.SUPPRESS)
     # Write a PNG of the main window just before a test run ends.
     parser.add_argument("--test-shot", metavar="FILE", help=argparse.SUPPRESS)

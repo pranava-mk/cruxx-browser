@@ -13,11 +13,13 @@ from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
 
 from . import motion, spaces  # noqa: E402
 from .pager import Pager  # noqa: E402
-from .widgets import Glyph, Mark, letter_for, track_hover  # noqa: E402
+from .pins import unread_count  # noqa: E402
+from .widgets import Glyph, Mark, letter_for, track_hover, track_press  # noqa: E402
 
 SIDE_WIDTH = 232
 SIDE_PAD = 10
 ROW_HEIGHT = 28
+ROOMY_HEIGHT = 36
 ROW_GAP = 2
 PIN_SIZE = 34
 PIN_GAP = 4
@@ -25,6 +27,7 @@ PIN_GAP = 4
 ROW_SLIDE_MS = 160
 BAR_SLIDE_MS = 200
 TOP_HEIGHT = 36
+COMPACT_HEIGHT = 32
 TAB_WIDTH = 186
 TOP_PIN_WIDTH = 30
 TOP_PLUS_WIDTH = 30
@@ -85,7 +88,8 @@ class TabRow(Gtk.EventBox):
         self.win = win
         self.tab = tab
         self.set_visible_window(True)
-        self.set_size_request(width, ROW_HEIGHT)
+        roomy = width == -1 and win.store.settings["sidebar_roomy"]
+        self.set_size_request(width, ROOMY_HEIGHT if roomy else ROW_HEIGHT)
         make_source(self, win, tab)
         make_dest(self, win, False, tab, horizontal=width != -1)
         self._entry = None
@@ -129,6 +133,7 @@ class TabRow(Gtk.EventBox):
         self.float_mark.set_no_show_all(True)
         box.pack_end(self.float_mark, False, False, 0)
         self.add(box)
+        track_press(self)
         self.connect("button-press-event", self._on_press)
         track_hover(self)
         self.close.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
@@ -215,8 +220,9 @@ class TabRow(Gtk.EventBox):
     def update(self, live):
         tab = self.tab
         paired = self.win.pair_state(tab)
+        glyph = self.win.store.settings["glyph"]
         state = (tab.title, tab.favicon, tab.url, live, tab.private, tab.blocked_popups,
-                 paired, tab.floating, tab.playing, tab.muted)
+                 paired, tab.floating, tab.playing, tab.muted, glyph)
         if state == self._shown:
             return
         self._shown = state
@@ -228,7 +234,8 @@ class TabRow(Gtk.EventBox):
         self.audio.set_visible(tab.playing or tab.muted)
         self.audio_glyph.set_kind("speaker-muted" if tab.muted else "speaker")
         self.audio.set_tooltip_text("Unmute this tab" if tab.muted else "Mute this tab")
-        self.mark.set_content(tab.favicon, letter_for(tab.url, tab.title))
+        self.mark.set_content(tab.favicon if glyph == "icon" else None,
+                              letter_for(tab.url, tab.title))
         context = self.get_style_context()
         for name, on in (("live", live), ("private", tab.private),
                          ("paired", bool(paired))):
@@ -251,7 +258,20 @@ class PinTile(Gtk.EventBox):
         make_dest(self, win, True, tab, horizontal=True)
         self.get_style_context().add_class("cruxx-pin")
         self.mark = Mark(16, plain=True, letter_px=12)
-        self.add(self.mark)
+        # The unread count hangs from the top right corner of the mark.
+        self.badge = Gtk.Label()
+        self.badge.get_style_context().add_class("cruxx-badge-pin")
+        self.badge.set_halign(Gtk.Align.CENTER)
+        self.badge.set_valign(Gtk.Align.CENTER)
+        self.badge.set_margin_start(18)
+        self.badge.set_margin_bottom(14)
+        self.badge.set_no_show_all(True)
+        overlay = Gtk.Overlay()
+        overlay.add(self.mark)
+        overlay.add_overlay(self.badge)
+        overlay.set_overlay_pass_through(self.badge, True)
+        self.add(overlay)
+        track_press(self)
         self.connect("button-press-event", self._on_press)
         track_hover(self)
         self._shown = None
@@ -306,13 +326,20 @@ class PinTile(Gtk.EventBox):
 
     def update(self, live):
         tab = self.tab
+        settings = self.win.store.settings
+        glyph = settings["glyph"]
+        count = unread_count(tab.page_title) if settings["tabs_pin_counts"] else None
         state = (tab.title, tab.favicon, tab.url, live, tab.private, tab.floating,
-                 tab.asleep)
+                 tab.asleep, glyph, count)
         if state == self._shown:
             return
         self._shown = state
         self.mark.set_dim(tab.asleep)
-        self.mark.set_content(tab.favicon, letter_for(tab.url, tab.title))
+        self.mark.set_content(tab.favicon if glyph == "icon" else None,
+                              letter_for(tab.url, tab.title))
+        if count is not None:
+            self.badge.set_text(count)
+        self.badge.set_visible(count is not None)
         context = self.get_style_context()
         (context.add_class if live else context.remove_class)("live")
         (context.add_class if tab.floating else context.remove_class)("floating")
@@ -341,6 +368,7 @@ class NewRow(Gtk.EventBox):
         self.add(box)
         self.win = win
         make_dest(self, win, False, None)
+        track_press(self)
         self.connect("button-press-event", self._on_press)
         track_hover(self)
         self.show_all()
@@ -633,7 +661,9 @@ class TabStrip:
         self.top_foot.set_margin_end(8)
         self.top_foot.set_valign(Gtk.Align.CENTER)
         top_inner = Gtk.Box()
-        top_inner.set_size_request(-1, TOP_HEIGHT)
+        top_inner.set_size_request(
+            -1, COMPACT_HEIGHT if win.store.settings["tabs_compact"] else TOP_HEIGHT)
+        self.top_inner = top_inner
         top_inner.get_style_context().add_class("cruxx-strip")
         top_inner.pack_start(self.top_pager, True, True, 0)
         top_inner.pack_start(self.top_foot, False, False, 0)
@@ -831,11 +861,27 @@ class TabStrip:
         self.visible = visible
         self._apply_mode(animate)
 
-    @staticmethod
-    def _slide(revealer, on, animate):
-        """Open or close REVEALER. Slide only if ANIMATE is true."""
-        revealer.set_transition_duration(motion.ms(BAR_SLIDE_MS) if animate else 0)
+    def _slide(self, revealer, on, animate):
+        """Open or close REVEALER. Slide only if ANIMATE is true and the setting allows."""
+        slide = animate and self.win.store.settings["sidebar_slides"]
+        revealer.set_transition_duration(motion.ms(BAR_SLIDE_MS) if slide else 0)
         revealer.set_reveal_child(on)
+
+    def set_compact(self, on):
+        """Make the top strip shorter (setting "Shorter tab bar")."""
+        self.top_inner.set_size_request(-1, COMPACT_HEIGHT if on else TOP_HEIGHT)
+
+    def rebuild(self):
+        """Throw away every row. The next sync makes them again (a row reads its size once)."""
+        swipe = getattr(self.win, "swipe", None)
+        if swipe is not None:
+            swipe.reset()
+        for entry in list(self.items.values()):
+            entry.holder.destroy()
+        for slot in self.dying:
+            slot.destroy()
+        self.items.clear()
+        self.dying.clear()
 
     def _apply_mode(self, animate=False):
         left = self.mode == "left"

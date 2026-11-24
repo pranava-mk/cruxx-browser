@@ -24,12 +24,21 @@ MAX_DT = 1 / 30
 SUB_DT = 1 / 240
 
 _reduce_setting = False
+# True while the power state asks for simple motion (see power.py and the
+# setting "Save power on battery").
+_light_now = False
 
 
 def set_reduce(on):
     """Set the "Reduce animations" setting of the browser."""
     global _reduce_setting
     _reduce_setting = bool(on)
+
+
+def set_light(on):
+    """Tell motion that the computer saves power now (battery or power saver)."""
+    global _light_now
+    _light_now = bool(on)
 
 
 def _system_reduced():
@@ -48,7 +57,7 @@ def _system_reduced():
 
 def reduced():
     """Return True if motion must be immediate."""
-    return _reduce_setting or _system_reduced()
+    return _reduce_setting or _light_now or _system_reduced()
 
 
 def ms(milliseconds):

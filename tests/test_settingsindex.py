@@ -89,8 +89,9 @@ class FindTest(unittest.TestCase):
         self.assertIn("passwords.save", self.ids("passwords"))
 
     def test_todo_rows_do_not_show_unless_asked(self):
-        self.assertNotIn("quit.confirm", self.ids("quit"))
-        self.assertIn("quit.confirm", self.ids("quit", include_todo=True))
+        self.assertNotIn("sync", self.ids("syncthing"))
+        self.assertIn("sync", self.ids("syncthing", include_todo=True))
+        self.assertIn("quit.confirm", self.ids("quit"))
 
     def test_order_follows_pages(self):
         pages = [i.page for i in index.find("s", include_todo=True)]

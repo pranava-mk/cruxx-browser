@@ -5,7 +5,7 @@ import os
 import re
 import tomllib
 
-from . import spaces
+from . import glass as glass_mod, spaces
 
 log = logging.getLogger(__name__)
 
@@ -25,6 +25,20 @@ FALLBACK = {
     "light_foreground": "#d5d6db",
     "red": "#f7768e",
 }
+# The light palette for the look "Light" when the Omarchy theme is dark.
+LIGHT = {
+    "mode": "light",
+    "accent": "#2e7de9",
+    "selection": "#b6bfe2",
+    "muted": "#8990b3",
+    "background": "#f4f4f6",
+    "dark_background": "#e6e7ec",
+    "lighter_background": "#ffffff",
+    "foreground": "#2a2e3d",
+    "light_foreground": "#1f2230",
+    "red": "#d4343f",
+}
+LOOKS = ("system", "light", "dark")
 _HEX = re.compile(r"#[0-9A-Fa-f]{6}")
 
 
@@ -65,6 +79,19 @@ def load(path=None):
         return dict(FALLBACK)
 
 
+def apply_look(colors, look):
+    """Return the palette for the setting LOOK ("system", "light" or "dark").
+
+    "system" keeps the Omarchy palette. A forced look that is the same as the
+    mode of the Omarchy theme keeps it too. Else a built-in palette replaces it.
+    """
+    if look == "light" and colors.get("mode") != "light":
+        return dict(LIGHT)
+    if look == "dark" and colors.get("mode") != "dark":
+        return dict(FALLBACK)
+    return colors
+
+
 # The grey steps of the design. Each one is the text colour at a low alpha
 # over the page colour. Light and dark themes use the same steps.
 # See docs/design-notes.md for the upstream names.
@@ -83,15 +110,28 @@ INK_STEPS = {
 QUICK = "140ms ease-out"
 
 
-def css(c):
-    """Return GTK CSS for colour dict C. All values are validated."""
+def css(c, glass=None):
+    """Return GTK CSS for colour dict C. All values are validated.
+
+    GLASS is None, or a dict with "alpha" (the alpha of the frame colours,
+    0 to 1) and "grain" (a file: URI of a noise tile, or None).
+    """
     values = dict(c)
     for name, alpha in INK_STEPS.items():
         values[name] = "alpha(%s, %s)" % (c["foreground"], alpha)
     # The column and the strip are a little off the page colour.
     values["quick"] = QUICK
     values["frame"] = "mix(%s, %s, 0.04)" % (c["background"], c["foreground"])
-    return _CSS.format(**values) + _space_css(values["frame"], c)
+    extra = ""
+    if glass:
+        alpha = min(1.0, max(0.0, float(glass["alpha"])))
+        values["frame"] = "alpha(%s, %s)" % (values["frame"], alpha)
+        extra = "window.glass, window.glass .background { background-color: transparent; }\n"
+        uri = glass_mod.safe_uri(glass.get("grain"))
+        if uri:
+            extra += (".glass .cruxx-sidebar, .glass .cruxx-strip "
+                      "{ background-image: url(\"" + uri + "\"); }\n")
+    return _CSS.format(**values) + _space_css(values["frame"], c) + extra
 
 
 def _space_css(frame, c):
@@ -294,6 +334,19 @@ button.cruxx-grouplink:hover label, button.cruxx-grouplink:hover image {{ color:
 switch {{ background-color: {wash}; border: 1px solid {hairline}; color: {foreground}; }}
 switch:checked {{ background-color: {accent}; }}
 switch slider {{ background-color: {foreground}; border: none; }}
+
+/* Looks of the Appearance page. The window carries the class of each switch. */
+.roomy .cruxx-row label {{ font-size: 14px; }}
+.contrast .cruxx-row label, .contrast .cruxx-row.hover label, .contrast .cruxx-pin {{
+  color: {foreground}; }}
+.give .cruxx-row.pressed, .give .cruxx-pin.pressed, .give .cruxx-new.pressed {{
+  box-shadow: inset 0 1px 4px alpha(black, 0.30); }}
+.cruxx-badge-pin {{ background-color: #ed3d36; color: #ffffff; border-radius: 999px;
+  font-size: 9px; font-weight: 700; padding: 0 4px; min-height: 12px; min-width: 6px;
+  margin: 0; }}
+.cruxx-loadline, .cruxx-loadline trough {{ min-height: 2px; background: none; border: none; }}
+.cruxx-loadline progress {{ min-height: 2px; background-color: {accent}; border: none;
+  border-radius: 0; }}
 
 /* Reduced motion: the window gets the class "reduced". No transition then. */
 window.reduced, window.reduced * {{ transition: none; }}

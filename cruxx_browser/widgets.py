@@ -251,6 +251,30 @@ def track_hover(box, extra=None):
     box.connect("leave-notify-event", leave)
 
 
+def track_press(box):
+    """Add the CSS class "pressed" to BOX while a mouse button is down on it.
+
+    Call it before the widget connects its own press handler. That handler can
+    stop the signal. The setting "Tabs give when pressed" styles the class.
+    """
+    box.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK
+                   | Gdk.EventMask.LEAVE_NOTIFY_MASK)
+
+    def down(_w, event):
+        if event.button == 1:
+            box.get_style_context().add_class("pressed")
+        return False
+
+    def up(*_args):
+        box.get_style_context().remove_class("pressed")
+        return False
+
+    box.connect("button-press-event", down)
+    box.connect("button-release-event", up)
+    box.connect("leave-notify-event", up)
+    box.connect("unmap", up)
+
+
 def letter_for(url, title):
     """Return the letter that stands for a page.
 

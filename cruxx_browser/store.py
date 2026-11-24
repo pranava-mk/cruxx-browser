@@ -12,7 +12,7 @@ import tempfile
 import time
 import urllib.parse
 
-from . import pins, security, sleep, spaces, wall
+from . import glass, importer, pins, security, sleep, spaces, theme, wall, webmail
 
 log = logging.getLogger(__name__)
 
@@ -41,15 +41,40 @@ DEFAULT_SETTINGS = {
     "peek_modifier": "alt",
     "passwords_enabled": True,
     "password_never": [],
+    "quit_confirm": False,
+    "look": "system",
+    "pages_dusk": False,
+    "sidebar_slides": True,
+    "fold_loading_line": False,
+    "tabs_compact": False,
+    "sidebar_roomy": False,
+    "glyph": "icon",
+    "tabs_high_contrast": False,
+    "tabs_pin_counts": False,
+    "tabs_give": False,
+    "motion_light": False,
+    "scrollbars_fade": True,
+    "mail_webmail": "none",
+    "window_glass": False,
+    "window_glass_clear": 0.5,
+    "window_glass_grain": 0.2,
 }
 # Search engines that the omnibox knows. A test keeps this in step.
 ENGINES = ("duckduckgo", "google", "brave", "startpage", "kagi")
 SLEEP_CHOICES = (0, 15, 30, 60, 120)
 PEEK_MODIFIERS = ("alt", "shift", "off")
+GLYPHS = ("icon", "letters")
 BOOL_OPTIONS = ("shield_enabled", "restore_session", "sleep_pinned",
                 "keep_awake_enabled", "split_enabled", "passwords_enabled",
                 "reduce_motion", "pins_go_home", "pins_everywhere",
-                "space_buttons")
+                "space_buttons", "quit_confirm", "pages_dusk", "sidebar_slides",
+                "fold_loading_line", "tabs_compact", "sidebar_roomy",
+                "tabs_high_contrast", "tabs_pin_counts", "tabs_give", "motion_light",
+                "scrollbars_fade", "window_glass")
+# Choice settings: key -> allowed values.
+CHOICES = {"look": theme.LOOKS, "glyph": GLYPHS, "mail_webmail": webmail.PROVIDERS,
+           "peek_modifier": PEEK_MODIFIERS, "engine": ENGINES}
+UNIT_OPTIONS = {"window_glass_clear": 0.5, "window_glass_grain": 0.2}
 NEVER_MAX = 500
 ZOOM_MIN = 0.3
 ZOOM_MAX = 5.0
@@ -77,12 +102,13 @@ def clean_never(value):
 
 def check_option(key, value):
     """Return the clean VALUE for the setting KEY. Raise ValueError if bad."""
-    if key == "engine":
-        if value in ENGINES:
+    if key in CHOICES:
+        if isinstance(value, str) and value in CHOICES[key]:
             return value
-    elif key == "peek_modifier":
-        if value in PEEK_MODIFIERS:
-            return value
+    elif key in UNIT_OPTIONS:
+        if (isinstance(value, (int, float)) and not isinstance(value, bool)
+                and glass.clean_unit(value, None) is not None):
+            return glass.clean_unit(value, None)
     elif key == "wall":
         if isinstance(value, dict):
             return wall.clean_wall(value)
@@ -317,22 +343,21 @@ class Store:
                for k, v in DEFAULT_SETTINGS.items()}
         if not isinstance(raw, dict):
             return out
-        if raw.get("engine") in ENGINES:
-            out["engine"] = raw["engine"]
+        for key, allowed in CHOICES.items():
+            if isinstance(raw.get(key), str) and raw[key] in allowed:
+                out[key] = raw[key]
+        for key, default in UNIT_OPTIONS.items():
+            out[key] = glass.clean_unit(raw.get(key), default)
         if isinstance(raw.get("shield_enabled"), bool):
             out["shield_enabled"] = raw["shield_enabled"]
         hosts = raw.get("shield_paused_hosts")
         if isinstance(hosts, list):
             out["shield_paused_hosts"] = [h for h in hosts if isinstance(h, str)]
         out["password_never"] = clean_never(raw.get("password_never"))
-        for key in ("sleep_pinned", "keep_awake_enabled", "split_enabled",
-                    "restore_session", "passwords_enabled", "reduce_motion",
-                    "pins_go_home", "pins_everywhere", "space_buttons"):
+        for key in BOOL_OPTIONS:
             if isinstance(raw.get(key), bool):
                 out[key] = raw[key]
         out["wall"] = wall.clean_wall(raw.get("wall"))
-        if raw.get("peek_modifier") in PEEK_MODIFIERS:
-            out["peek_modifier"] = raw["peek_modifier"]
         out["sleep_after_min"] = sleep.clean_minutes(raw.get("sleep_after_min", 30))
         awake = raw.get("keep_awake_hosts")
         if isinstance(awake, list):
@@ -504,6 +529,26 @@ class Store:
         if self.history_dirty:
             self._write(self._p("history.json"), self.history)
             self.history_dirty = False
+
+    def import_entries(self, bookmarks, history):
+        """Merge imported BOOKMARKS and HISTORY lists. Return (added, merged) counts.
+
+        The lists come from importer.py. Every entry is checked again here.
+        """
+        fresh = importer.merge_bookmarks(
+            self.bookmarks, [e for e in bookmarks if importer.clean_entry(e["url"], e["title"])])
+        old_bookmarks = self.bookmarks
+        self.bookmarks = old_bookmarks + fresh
+        before = len(self.history)
+        good = [e for e in history if importer.clean_entry(e["url"], e["title"])]
+        self.history = importer.merge_history(self.history, good, HISTORY_CAP)
+        self.history_dirty = True
+        try:
+            self._write(self._p("bookmarks.json"), self.bookmarks)
+        except OSError:
+            self.bookmarks = old_bookmarks
+            raise
+        return len(fresh), max(0, len(self.history) - before)
 
     # bookmarks
     def add_bookmark(self, url, title):

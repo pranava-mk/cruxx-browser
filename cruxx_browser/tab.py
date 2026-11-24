@@ -165,6 +165,7 @@ class Tab:
                 ("notify::uri", self._on_meta),
                 ("notify::favicon", self._on_favicon),
                 ("notify::is-playing-audio", self._on_meta),
+                ("notify::estimated-progress", lambda *_: self.win.load_progress(self)),
                 ("load-changed", self._on_load_changed),
                 ("load-failed", self._on_load_failed),
                 ("decide-policy", self._on_policy),
@@ -227,6 +228,18 @@ class Tab:
             source, WebKit2.UserContentInjectedFrames.TOP_FRAME,
             WebKit2.UserScriptInjectionTime.START, WORLD, None, None))
         self.manager.add_script(self.win.passwords.user_script())
+        if self.win.dusk_on():
+            self.manager.add_script(WebKit2.UserScript.new_for_world(
+                js_call(read_resource("dusk.js"), {"on": True}),
+                WebKit2.UserContentInjectedFrames.TOP_FRAME,
+                WebKit2.UserScriptInjectionTime.START, WORLD, None, None))
+
+    def apply_dusk(self):
+        """Match this tab to the dusk setting now. New pages get the script at start."""
+        if self.view is None:
+            return
+        self.update_hidden_script()
+        self.run_in_world(js_call(read_resource("dusk.js"), {"on": self.win.dusk_on()}))
 
     def run_in_world(self, source):
         if self.view is not None:
@@ -275,6 +288,13 @@ class Tab:
             # The user held the peek key and clicked a link: show it in a card.
             decision.ignore()
             GLib.idle_add(self.win.open_peek, self, uri)
+            return True
+        if (verdict == "external" and security.uri_scheme(uri) == "mailto"
+                and action.is_user_gesture() and not self.peek
+                and self.win.store.settings["mail_webmail"] != "none"):
+            # The user chose a webmail. A mailto link opens its compose page.
+            decision.ignore()
+            GLib.idle_add(self.win.open_mailto, uri)
             return True
         if verdict == "allow":
             nav = action.get_navigation_type()

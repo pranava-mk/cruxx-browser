@@ -9,7 +9,7 @@ gi.require_version("Gdk", "3.0")
 gi.require_version("WebKit2", "4.1")
 from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
-from . import omnibox, pintest, pwtest, spacetest, store, tabtest  # noqa: E402
+from . import looktest, omnibox, pintest, pwtest, spacetest, store, tabtest  # noqa: E402
 from .shield import Shield  # noqa: E402
 from .window import Window  # noqa: E402
 
@@ -63,16 +63,28 @@ class CruxxApp(Gtk.Application):
             self._open_in_running(opts)
         return 0
 
+    @staticmethod
+    def _is_mail(text):
+        return text.strip().lower().startswith("mailto:")
+
     def _urls(self, opts):
         engine = self.store.settings["engine"]
-        urls = (omnibox.classify(text, engine) for text in opts.urls)
+        urls = (omnibox.classify(text, engine) for text in opts.urls
+                if not self._is_mail(text))
         return [u for u in urls if u]
+
+    def _open_mail(self, opts):
+        """Open each mailto: link of the command line in the chosen webmail."""
+        for text in opts.urls:
+            if self._is_mail(text):
+                self.window.open_mailto(text.strip())
 
     def _first_launch(self, opts):
         self.opts = opts
         self.pw_port = 0
         if opts.test_action in pintest.ACTIONS or opts.test_action in spacetest.ACTIONS \
-                or opts.test_action in tabtest.ACTIONS:
+                or opts.test_action in tabtest.ACTIONS \
+                or opts.test_action in looktest.ACTIONS:
             # The pin tests use pages of a local server. They never use the network.
             self.pw_server, self.pw_port = pwtest.start_server()
             opts.test_url = "http://127.0.0.1:%d/start.html" % self.pw_port
@@ -105,6 +117,7 @@ class CruxxApp(Gtk.Application):
             GLib.idle_add(self._start_test, opts.test_url)
         else:
             GLib.idle_add(self._restore, self._urls(opts), 1 if opts.private else 0)
+            GLib.idle_add(self._open_mail, opts)
 
     def _restore(self, urls, private):
         self.window.restore_session(urls, private)
@@ -167,6 +180,8 @@ class CruxxApp(Gtk.Application):
             return spacetest.Driver(self, action, self.pw_port).start()
         if action in tabtest.ACTIONS:
             return tabtest.Driver(self, action, self.pw_port).start()
+        if action in looktest.ACTIONS:
+            return looktest.Driver(self, action, self.pw_port).start()
         if action == "wall":
             if win.store.settings["wall"]["kind"] == "off":
                 win.set_option("wall", dict(win.store.settings["wall"], kind="omarchy"))
@@ -179,7 +194,7 @@ class CruxxApp(Gtk.Application):
         elif action.startswith("settings"):
             # "settings-find" types words in the find field. "settings-NAME" opens a page.
             page = {"settings": "Themes", "settings-find": "General",
-                    "settings-appearance": "Appearance", "settings-privacy": "Privacy",
+                    "settings-appearance": "Appearance", "settings-general": "General", "settings-privacy": "Privacy",
                     "settings-spaces": "Spaces & Pins", "settings-keyboard": "Keyboard & Mouse",
                     "settings-about": "About"}[action]
             win.open_settings(page)
@@ -195,6 +210,7 @@ class CruxxApp(Gtk.Application):
     def _open_in_running(self, opts):
         for url in self._urls(opts):
             self.window.open_tab(url)
+        self._open_mail(opts)
         if opts.private:
             self.window.open_tab(private=True)
         self.window.present()

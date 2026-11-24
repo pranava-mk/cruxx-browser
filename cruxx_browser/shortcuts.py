@@ -46,6 +46,7 @@ PLAIN = {
     "r": "_reload", "f": "open_find", "d": "duplicate", "b": "_toggle_bookmarks",
     "y": "_toggle_history", "s": "toggle_strip", "bracketleft": "_back",
     "bracketright": "_forward", "i": "open_site_card", "comma": "open_settings",
+    "q": "quit_app",
 }
 # Ctrl or Super + Shift + key.
 SHIFT = {
@@ -79,7 +80,7 @@ LABELS = {
     "_reload": "Reload", "open_find": "Find in page", "duplicate": "Duplicate tab",
     "_toggle_bookmarks": "Bookmarks panel", "_toggle_history": "History panel",
     "toggle_strip": "Hide or show tab strip", "_back": "Back", "_forward": "Forward",
-    "open_site_card": "Site card", "open_settings": "Settings",
+    "open_site_card": "Site card", "open_settings": "Settings", "quit_app": "Quit",
     "reopen_closed": "Reopen closed tab", "toggle_side": "Move tab strip left or top",
     "toggle_pin": "Pin or unpin tab", "copy_url": "Copy URL",
     "paste_and_go": "Paste and go", "bookmark": "Bookmark page",

@@ -11,8 +11,10 @@ gi.require_version("Gdk", "3.0")
 gi.require_version("WebKit2", "4.1")
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango, WebKit2  # noqa: E402
 
-from . import (cleanlink, floatvideo, memory, motion, omnibox, pins, reorder,  # noqa: E402
-               security, shortcuts, sleep, spaces, store, tabmenu, theme)
+from . import (cleanlink, floatvideo, glass, memory, motion, omnibox, pins,  # noqa: E402
+               power, reorder, security, shortcuts, sleep, spaces, store, tabmenu,
+               theme, webmail)
+from .forms import confirm  # noqa: E402
 from . import passwords as passwords_mod  # noqa: E402
 from .addressbar import (FIELD_HEIGHT, FIELD_WIDTH, LIFT, AddressPrompt,  # noqa: E402
                          SwitcherPrompt)
@@ -256,6 +258,11 @@ class Window(Gtk.ApplicationWindow):
     def __init__(self, app, opts, data):
         super().__init__(application=app, title="cruxx browser")
         self.set_default_size(1200, 800)
+        # An RGBA visual lets the frame be see-through (setting "Glass").
+        screen = self.get_screen()
+        visual = screen.get_rgba_visual() if screen is not None else None
+        if visual is not None and screen.is_composited():
+            self.set_visual(visual)
         self.opts = opts
         self.store = data
         self.shield = app.shield
@@ -288,9 +295,13 @@ class Window(Gtk.ApplicationWindow):
         self._animate = False
         self._no_anim = False
         self._find_open = False
-        self.colors = theme.load()
+        self.omarchy_colors = theme.load()
+        self.colors = theme.apply_look(self.omarchy_colors, data.settings["look"])
         self._apply_theme()
+        self._power = power.Watch(self.apply_motion)
         self.apply_motion()
+        self.apply_looks()
+        self.connect("delete-event", self._on_delete)
         Gtk.Settings.get_default().connect(
             "notify::gtk-enable-animations", lambda *_: self.apply_motion())
         self._theme_watcher = theme.Watcher(self._on_theme_changed)
@@ -401,13 +412,17 @@ class Window(Gtk.ApplicationWindow):
         self.status.set_margin_end(10)
         self.status.set_margin_bottom(10)
         self.find_bar = self._build_find_bar()
+        # A thin line along the page top shows the load while the tabs are folded away.
+        self.loadline = Gtk.ProgressBar()
+        self.loadline.get_style_context().add_class("cruxx-loadline")
+        self.loadline.set_valign(Gtk.Align.START)
         for widget in (self.wall, self.scrim, self.dropzone, self.status, self.find_bar,
-                       self.peek_layer, self.toast_label,
+                       self.peek_layer, self.toast_label, self.loadline,
                        self.prompt.card, self.switcher.card):
             widget.set_no_show_all(True)
             widget.hide()
             self.overlay.add_overlay(widget)
-        for widget in (self.wall, self.status, self.toast_label):
+        for widget in (self.wall, self.status, self.toast_label, self.loadline):
             self.overlay.set_overlay_pass_through(widget, True)
         self.overlay.connect("size-allocate", self._size_peek)
         self.overlay.connect("get-child-position", self._place_child)
@@ -558,11 +573,30 @@ class Window(Gtk.ApplicationWindow):
         elif key == "space_buttons":
             self.strip.spacebar._shown = None
             self.refresh()
+        elif key in ("look", "window_glass", "window_glass_clear", "window_glass_grain"):
+            self.retheme()
+        elif key == "pages_dusk":
+            for tab in self.all_tabs():
+                tab.apply_dusk()
+        elif key == "motion_light":
+            self.apply_motion()
+        elif key in ("sidebar_roomy", "tabs_high_contrast", "tabs_give", "scrollbars_fade"):
+            self.apply_looks()
+            if key == "sidebar_roomy":
+                self.strip.rebuild()
+                self.refresh()
+        elif key == "tabs_compact":
+            self.strip.set_compact(value)
+        elif key in ("glyph", "tabs_pin_counts"):
+            self.strip.update_all(self.active)
+        elif key == "fold_loading_line":
+            self._sync_loadline()
         return True
 
     def apply_motion(self):
         """Read the reduce-motion switches. Mark the windows with the CSS class."""
         motion.set_reduce(self.store.settings["reduce_motion"])
+        motion.set_light(self.store.settings["motion_light"] and self._power.light)
         on = motion.reduced()
         windows = [self]
         if self._settings_win is not None:
@@ -776,7 +810,7 @@ class Window(Gtk.ApplicationWindow):
         screen = Gdk.Screen.get_default()
         provider = Gtk.CssProvider()
         try:
-            provider.load_from_data(theme.css(self.colors).encode("utf-8"))
+            provider.load_from_data(theme.css(self.colors, self._glass_spec()).encode("utf-8"))
         except GLib.Error as exc:
             log.warning("theme CSS rejected: %s", exc.message)
             return
@@ -788,9 +822,55 @@ class Window(Gtk.ApplicationWindow):
         Gtk.Settings.get_default().set_property(
             "gtk-application-prefer-dark-theme", self.colors["mode"] == "dark")
 
-    def _on_theme_changed(self):
-        self.colors = theme.load()
+    def _glass_spec(self):
+        """Return the glass settings for theme.css, or None while glass is off."""
+        settings = self.store.settings
+        if not settings["window_glass"]:
+            return None
+        uri = None
+        step = glass.grain_step(settings["window_glass_grain"])
+        if step:
+            path = glass.make_grain(store.cache_dir(), step)
+            if path:
+                uri = glass.safe_uri(GLib.filename_to_uri(path, None))
+        return {"alpha": glass.frame_alpha(settings["window_glass_clear"]), "grain": uri}
+
+    def dusk_on(self):
+        """Return True if pages that stay light get darkened now: setting on, frame dark."""
+        return bool(self.store.settings["pages_dusk"] and self.colors["mode"] == "dark")
+
+    def retheme(self):
+        """Read the look and the glass again. Paint the window and the pages."""
+        self.colors = theme.apply_look(self.omarchy_colors, self.store.settings["look"])
         self._apply_theme()
+        self.apply_looks()
+        for tab in self.all_tabs():
+            if tab.view is not None:
+                tab.view.set_background_color(rgba(self.colors["background"]))
+                tab.apply_dusk()
+        if self._settings_win is not None:
+            self.apply_motion()
+        self.apply_wall()
+
+    def apply_looks(self):
+        """Mark the window with the classes of the Appearance switches."""
+        settings = self.store.settings
+        context = self.get_style_context()
+        for name, on in (("roomy", settings["sidebar_roomy"]),
+                         ("contrast", settings["tabs_high_contrast"]),
+                         ("give", settings["tabs_give"]),
+                         ("glass", settings["window_glass"])):
+            (context.add_class if on else context.remove_class)(name)
+        Gtk.Settings.get_default().set_property(
+            "gtk-overlay-scrolling", bool(settings["scrollbars_fade"]))
+
+    def _on_theme_changed(self):
+        self.omarchy_colors = theme.load()
+        self.colors = theme.apply_look(self.omarchy_colors, self.store.settings["look"])
+        self._apply_theme()
+        for tab in self.all_tabs():
+            if tab.view is not None:
+                tab.apply_dusk()
         for tab in self.all_tabs():
             if tab.view is not None:
                 tab.view.set_background_color(rgba(self.colors["background"]))
@@ -1653,6 +1733,53 @@ class Window(Gtk.ApplicationWindow):
     def toggle_strip(self):
         self.strip_visible = not self.strip_visible
         self._layout()
+        self._sync_loadline()
+
+    def load_progress(self, tab):
+        """A page made progress. Move the loading line if this tab is in front."""
+        if tab is self.active:
+            self._sync_loadline()
+
+    def _sync_loadline(self):
+        """Show the loading line only while the tabs are folded away and the page loads."""
+        tab = self.active
+        view = tab.view if tab is not None else None
+        loading = view is not None and view.is_loading()
+        want = bool(self.store.settings["fold_loading_line"] and not self.strip_visible
+                    and loading)
+        if want:
+            self.loadline.set_fraction(view.get_estimated_progress())
+        if want != self.loadline.get_visible():
+            self.loadline.set_visible(want)
+
+    # quitting
+    def confirm_quit(self, ask=confirm):
+        """Return True if the browser may quit now.
+
+        With the setting "Confirm before quitting", ASK shows a question.
+        """
+        if not self.store.settings["quit_confirm"]:
+            return True
+        return ask(self, "Quit cruxx browser?", "Your windows and tabs will close.", "Quit")
+
+    def quit_app(self, ask=confirm):
+        """Quit the browser after the question, if the setting asks for it."""
+        if self.confirm_quit(ask):
+            self.get_application().quit()
+
+    def _on_delete(self, _win, _event):
+        # Return True to keep the window.
+        return not self.confirm_quit()
+
+    # email links
+    def open_mailto(self, uri):
+        """Open the mailto: link URI in the webmail of the setting. Return True if it did."""
+        url = webmail.compose_url(self.store.settings["mail_webmail"], uri)
+        if url is None:
+            self.toast("Choose a webmail for email links in Settings, General.")
+            return False
+        self.open_tab(url)
+        return True
 
     def set_page_fullscreen(self, on):
         if on:
@@ -1744,6 +1871,7 @@ class Window(Gtk.ApplicationWindow):
         self._sync_bars()
         self._sync_strip()
         self._sync_wall()
+        self._sync_loadline()
         self.schedule_save()
         if tab.url:
             tab.view.grab_focus()
@@ -1936,6 +2064,8 @@ class Window(Gtk.ApplicationWindow):
             self._sync_wall()
 
     def load_changed(self, tab, event):
+        if tab is self.active:
+            self._sync_loadline()
         if event == WebKit2.LoadEvent.FINISHED:
             # A private peek is not recorded, like a private tab.
             if not tab.private:

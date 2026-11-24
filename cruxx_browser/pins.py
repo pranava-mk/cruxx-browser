@@ -88,3 +88,31 @@ def clean_pin_row(row):
         out["home"] = ""
         out["pin_title"] = ""
     return out
+
+
+def unread_count(title):
+    """Return the unread count at the front of TITLE as badge text, or None.
+
+    "(3) Chat" gives "3". "(12+) Chat" gives "12+". More than 99 gives "99+".
+    A number further along ("Dune (2021)") is no count.
+    """
+    if not isinstance(title, str):
+        return None
+    text = title.strip()
+    if not text.startswith("("):
+        return None
+    close = text.find(")")
+    if close < 0:
+        return None
+    inside = text[1:close].strip()
+    more = inside.endswith("+")
+    if more:
+        inside = inside[:-1]
+    if not 1 <= len(inside) <= 5 or not (inside.isascii() and inside.isdigit()):
+        return None
+    number = int(inside)
+    if number <= 0:
+        return None
+    if number > 99:
+        return "99+"
+    return "%d+" % number if more else str(number)
