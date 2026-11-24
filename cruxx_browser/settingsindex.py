@@ -551,7 +551,7 @@ ITEMS = (
           "Other sites need a click on the page first. Also in the menu of the settings button",
           "popup, pop-up, blocked, allow, exceptions", keys=("popups_allowed",)),
     _have("privacy.gpc", "blocking", "Tell sites not to sell or share your data",
-          "Global Privacy Control: a header with each page that you open, and a value in the page. Private tabs always",
+          "Global Privacy Control: a value in every page (navigator.globalPrivacyControl), and a header on the pages that the browser opens itself, not on links or reloads. Private tabs always",
           "gpc, do not sell, do not track, dnt, global privacy control", keys=("privacy_gpc",)),
     _have("privacy.httpsFirst", "blocking", "Try HTTPS first",
           "An http:// page loads over HTTPS where the site has it",

@@ -20,6 +20,7 @@ log = logging.getLogger(__name__)
 
 APP_DIR = "cruxx-browser"
 HISTORY_CAP = 20000
+BOOKMARKS_TOTAL_CAP = 20000
 HIDDEN_CAP = 200
 SELECTOR_MAX = 512
 SELECTOR_BAD = set("{}<;@\\")
@@ -486,6 +487,11 @@ class Store:
         port = raw.get("privacy_proxy_port")
         if privacy.clean_proxy_port(port) is not None:
             out["privacy_proxy_port"] = port
+        if (out["privacy_proxy"] in ("http", "socks") and privacy.proxy_uri(
+                out["privacy_proxy"], out["privacy_proxy_host"],
+                out["privacy_proxy_port"]) is None):
+            # A custom proxy with bad fields: use the system proxy.
+            out["privacy_proxy"] = "system"
         out["shortcut_keys"] = keymap.clean_custom(raw.get("shortcut_keys"))
         hosts = popups.clean_hosts(raw.get("popups_allowed"))
         if hosts is not None:
@@ -680,6 +686,8 @@ class Store:
         """
         fresh = importer.merge_bookmarks(
             self.bookmarks, [e for e in bookmarks if importer.clean_entry(e["url"], e["title"])])
+        # One cap for all bookmarks, not for each import.
+        fresh = fresh[:max(0, BOOKMARKS_TOTAL_CAP - len(self.bookmarks))]
         old_bookmarks = self.bookmarks
         self.bookmarks = old_bookmarks + fresh
         before = len(self.history)

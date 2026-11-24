@@ -100,3 +100,24 @@ def proxy_problem(mode, host, port):
     if not clean_proxy_port(port):
         return "Enter a port from 1 to 65535."
     return None
+
+
+# Errors that mean "this server does not serve https". Only these start the
+# http fallback. A cancel, a policy change or a download must never do it.
+# WebKit reports a refused connection with a GIO error, not a WebKit one.
+NETWORK_DOMAIN = "WebKitNetworkError"
+FALLBACK_CODES = (300, 399)  # TRANSPORT, FAILED
+IO_DOMAIN = "g-io-error-quark"
+# TIMED_OUT, HOST_NOT_FOUND, PROXY_FAILED, HOST_UNREACHABLE, NETWORK_UNREACHABLE,
+# CONNECTION_REFUSED, CONNECTION_CLOSED
+IO_CODES = (24, 28, 40, 37, 38, 39, 44)
+SOCKET_DOMAINS = ("g-resolver-error-quark", "g-tls-error-quark")
+
+
+def fallback_ok(domain, code):
+    """Return True if a failed https try may fall back to http."""
+    if domain == NETWORK_DOMAIN:
+        return code in FALLBACK_CODES
+    if domain == IO_DOMAIN:
+        return code in IO_CODES
+    return domain in SOCKET_DOMAINS

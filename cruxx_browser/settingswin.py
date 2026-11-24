@@ -5,6 +5,7 @@ the same list. Each control saves through Window.set_option or the Store, and
 applies at once. A row with a parent shows only while its parent counts.
 """
 
+import logging
 import threading
 
 import gi
@@ -15,6 +16,8 @@ from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 from . import (__version__, defaults, importer, keymap, omnibox, popups, privacy,  # noqa: E402
                settingsindex as index, shortcuts, sitesearch, store, wall, webmail)
 from .forms import button, choice, confirm, label, switch  # noqa: E402
+
+log = logging.getLogger(__name__)
 
 # Page titles in the order of the navigation list. Other modules use this.
 SECTIONS = index.PAGE_TITLES
@@ -773,9 +776,36 @@ class SettingsWindow(Gtk.Window):
             go.set_sensitive(bool(sources))
             return False
 
+        def failed():
+            status.set_text("Could not read that data.")
+            go.set_sensitive(bool(sources))
+            return False
+
         def work(source):
-            marks, visits = importer.read_source(source)
+            # Always post a result or an error. The status must not stay at "Reading…".
+            try:
+                marks, visits = importer.read_source(source)
+            except Exception as exc:  # noqa: BLE001 - any failure must reach the user
+                log.warning("import failed: %s", type(exc).__name__)
+                GLib.idle_add(failed)
+                return
             GLib.idle_add(apply, marks, visits)
+
+        def work_file(path):
+            try:
+                marks = importer.read_html_file(path)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("import failed: %s", type(exc).__name__)
+                marks = []
+            GLib.idle_add(done_file, marks)
+
+        def done_file(marks):
+            if marks:
+                apply(marks, [])
+            else:
+                status.set_text("No bookmarks found in that file.")
+            file_button.set_sensitive(True)
+            return False
 
         def start(*_):
             number = pick.get_active_id()
@@ -793,13 +823,13 @@ class SettingsWindow(Gtk.Window):
             filt.add_pattern("*.html")
             filt.add_pattern("*.htm")
             chooser.add_filter(filt)
-            if chooser.run() == Gtk.ResponseType.ACCEPT:
-                marks = importer.read_html_file(chooser.get_filename() or "")
-                if marks:
-                    apply(marks, [])
-                else:
-                    status.set_text("No bookmarks found in that file.")
+            path = chooser.get_filename() if chooser.run() == Gtk.ResponseType.ACCEPT else None
             chooser.destroy()
+            if path:
+                # Parse in a thread. A big file must not freeze the window.
+                file_button.set_sensitive(False)
+                status.set_text("Reading…")
+                threading.Thread(target=work_file, args=(path,), daemon=True).start()
 
         go.connect("clicked", start)
         file_button.connect("clicked", choose)
@@ -844,7 +874,11 @@ class SettingsWindow(Gtk.Window):
             host.set_sensitive(kind != "system")
             port.set_sensitive(kind != "system")
             number = port.get_text().strip()
-            number = int(number) if number.isdigit() else 0
+            # isascii: "²".isdigit() is True, and int() refuses it.
+            try:
+                number = int(number) if number.isascii() and number.isdigit() else 0
+            except ValueError:
+                number = 0
             text = privacy.proxy_problem(kind, host.get_text(), number)
             problem.set_text(text or "")
             if text:

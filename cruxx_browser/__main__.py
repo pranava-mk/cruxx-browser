@@ -39,7 +39,7 @@ def build_parser():
                                                   "look-dusk", "look-misc", "browse-misc",
                                                   "bookmarks-bar", "downloads-button", "switcher", "keywords", "popups", "sidebar-variants", "toolbar-left", "space-routes", "little",
                                                   "settings-tabs", "settings-browsing",
-                                                  "privacy-misc"),
+                                                  "privacy-misc", "click-frames"),
                         help=argparse.SUPPRESS)
     # Write a PNG of the main window just before a test run ends.
     parser.add_argument("--test-shot", metavar="FILE", help=argparse.SUPPRESS)

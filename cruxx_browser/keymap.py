@@ -94,15 +94,32 @@ def clean_custom(value):
         if split(combo) is None:
             continue
         out[action] = combo
-    # A clash can only come from a hand-edited file. The first action keeps its key.
-    final = {}
-    for action in ACTIONS:
-        if action not in out:
-            continue
-        if out[action] and owner({**final, action: out[action]}, out[action], action):
-            continue
-        final[action] = out[action]
-    return final
+    # A clash can only come from a hand-edited file. Check it on the whole
+    # effective map (defaults included). Then the result does not depend on the
+    # order of the actions: a default key is free if its action is cleared or moved.
+    # The first action keeps its key.
+    # Drop one custom key at a time and look again. A dropped action goes back to
+    # its default key, and that key can clash too. Each pass drops at most one key.
+    final = dict(out)
+    while True:
+        eff = effective(final)
+        drop = None
+        for action in ACTIONS:
+            combo = final.get(action)
+            if not combo:
+                continue
+            for name, other in eff.items():
+                if name == action or not other or not clash(combo, other):
+                    continue
+                # Two custom keys: the earlier action keeps its key.
+                if name not in final or ACTIONS.index(name) < ACTIONS.index(action):
+                    drop = action
+                    break
+            if drop:
+                break
+        if drop is None:
+            return final
+        del final[drop]
 
 
 def bind(custom, action, combo):

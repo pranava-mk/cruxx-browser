@@ -47,3 +47,13 @@ def clean_link(url):
     if len(kept) == len(pieces):
         return url
     return urllib.parse.urlunsplit(parts._replace(query="&".join(kept)))
+
+
+def script_config():
+    """Return the rules as plain data for resources/click.js (same rules as above)."""
+    return {
+        "names": sorted(TRACKING),
+        "prefix": "utm_",
+        "sites": {name: list(hosts) for name, hosts in TRACKING_ON.items()},
+        "signatures": sorted(SIGNATURES),
+    }

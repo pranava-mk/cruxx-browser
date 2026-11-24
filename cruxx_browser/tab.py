@@ -10,13 +10,14 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("WebKit2", "4.1")
 from gi.repository import Gdk, Gio, GLib, WebKit2  # noqa: E402
 
-from . import cleanlink, pins, popups, privacy, security, shortcuts, store  # noqa: E402
+from . import cleanlink, pins, popups, privacy, security, store  # noqa: E402
 
 log = logging.getLogger(__name__)
 WORLD = "cruxx"
 POPUP_GAP_S = 1.0
-# Navigation types that start a top-level load. See Tab._on_policy.
-TOP_NAV_TYPES = ("LINK_CLICKED", "FORM_SUBMITTED", "BACK_FORWARD", "RELOAD")
+# A click that the top-frame script reported counts for this long. See _on_click_message.
+CLICK_TTL_S = 3.0
+MAX_CLICK_URI = 8192
 RES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "resources")
 
 
@@ -65,6 +66,10 @@ class Tab:
         self.pw_pending = None
         self._actions = []
         self._last_popup = None
+        # (https address, http address) while the https try runs. See load.
+        self._https_try = None
+        # (address, time) of the last link click that the top-frame script saw.
+        self._top_click = None
 
     # state
     @property
@@ -78,6 +83,7 @@ class Tab:
         if value == self._pinned:
             return
         self._pinned = value
+        self.push_click()
         if value:
             self.home = self.url
             blank = self.url in ("", "about:blank")
@@ -148,6 +154,9 @@ class Tab:
         # The forms handler exists in the isolated world only. A page can not call it.
         manager.register_script_message_handler_in_world("cruxxForms", WORLD)
         manager.connect("script-message-received::cruxxForms", self._on_forms_message)
+        # The click handler exists in the isolated world only, like the forms handler.
+        manager.register_script_message_handler_in_world("cruxxClick", WORLD)
+        manager.connect("script-message-received::cruxxClick", self._on_click_message)
         settings = WebKit2.Settings()
         security.apply_settings(settings, win.opts.dev, log)
         security.set_media_click(settings, win.store.settings["media_click"])
@@ -170,6 +179,7 @@ class Tab:
                 ("notify::estimated-progress", lambda *_: self.win.load_progress(self)),
                 ("load-changed", self._on_load_changed),
                 ("load-failed", self._on_load_failed),
+                ("button-press-event", self._on_button),
                 ("decide-policy", self._on_policy),
                 ("create", self._on_create),
                 ("permission-request", self._on_permission),
@@ -203,6 +213,7 @@ class Tab:
         view = self.view
         # "Try HTTPS first": load the https address. If it fails, load the http one.
         self._https_try = None
+        self._top_click = None
         if not skip_https and self.win.store.settings["privacy_https_first"]:
             upgraded = privacy.upgrade(url)
             if upgraded and security.loadable(upgraded):
@@ -245,6 +256,11 @@ class Tab:
             source, WebKit2.UserContentInjectedFrames.TOP_FRAME,
             WebKit2.UserScriptInjectionTime.START, WORLD, None, None))
         self.manager.add_script(self.win.passwords.user_script())
+        # The top frame only: a click in an iframe must never reach this script.
+        self.manager.add_script(WebKit2.UserScript.new_for_world(
+            js_call(read_resource("click.js"), self.click_config()),
+            WebKit2.UserContentInjectedFrames.TOP_FRAME,
+            WebKit2.UserScriptInjectionTime.START, WORLD, None, None))
         if self.private or self.win.store.settings["privacy_gpc"]:
             # The page world: a site reads navigator.globalPrivacyControl there.
             self.manager.add_script(WebKit2.UserScript.new(
@@ -255,6 +271,27 @@ class Tab:
                 js_call(read_resource("dusk.js"), {"on": True}),
                 WebKit2.UserContentInjectedFrames.TOP_FRAME,
                 WebKit2.UserScriptInjectionTime.START, WORLD, None, None))
+
+    def click_config(self):
+        """Return the settings that resources/click.js needs."""
+        settings = self.win.store.settings
+        card = not self.peek
+        return {
+            "clean": bool(self.private or settings["privacy_click_ids"]),
+            "https": bool(settings["privacy_https_first"]),
+            "split": bool(card and settings["links_option_split"]
+                          and self.win.split_on() and not self._pinned),
+            "pin": bool(card and self._pinned and settings["pins_links_new_tab"]),
+            "peek": settings["peek_modifier"] if card else "off",
+            "track": cleanlink.script_config(),
+        }
+
+    def push_click(self):
+        """Give the click script the current settings: for new pages and this page."""
+        if self.view is None or self.manager is None:
+            return
+        self.update_hidden_script()
+        self.run_in_world(js_call(read_resource("click.js"), self.click_config()))
 
     def apply_dusk(self):
         """Match this tab to the dusk setting now. New pages get the script at start."""
@@ -277,6 +314,9 @@ class Tab:
 
     def _on_load_changed(self, view, event):
         if event == WebKit2.LoadEvent.STARTED:
+            # Another address than the https try: the try is over.
+            if self._https_try and view.get_uri() != self._https_try[0]:
+                self._https_try = None
             self.reader = False
             self.blocked_popups = 0
             self.win.clear_permission_bars(self)
@@ -288,17 +328,32 @@ class Tab:
         if event == WebKit2.LoadEvent.FINISHED:
             self.win.passwords.page_finished(self)
 
-    def _https_fallback(self, uri):
-        """The https try failed. Load the http address. Return True if it began."""
-        tried = getattr(self, "_https_try", None)
+    def _https_fallback(self, uri, error=None):
+        """The https try failed. Load the http address. Return True if it began.
+
+        ERROR is a GLib.Error of a load failure, or None for a TLS error. Only an
+        error that means "no https here" falls back. A cancel, a policy change
+        or a download does not.
+        """
+        tried = self._https_try
         if not tried or uri != tried[0] or self.view is None:
             return False
+        if error is not None and not privacy.fallback_ok(error.domain, error.code):
+            return False
         self._https_try = None
-        GLib.idle_add(self.load, tried[1], False, True)
+        view = self.view
+
+        def fall_back():
+            # The tab can close before the idle call runs. Do not wake it then.
+            if self.view is view:
+                self.load(tried[1], False, True)
+            return False
+
+        GLib.idle_add(fall_back)
         return True
 
-    def _on_load_failed(self, _view, _event, uri, _error):
-        if self._https_fallback(uri):
+    def _on_load_failed(self, _view, _event, uri, error):
+        if self._https_fallback(uri, error):
             return True
         self.win.load_failed(self)
         return False
@@ -315,38 +370,10 @@ class Tab:
         # navigation as main frame when it opens a window or the user starts it.
         main = kind == types.NEW_WINDOW_ACTION or action.is_user_gesture()
         verdict = security.scheme_decision(uri, main)
-        if (verdict == "allow" and kind == types.NAVIGATION_ACTION and not self.peek
-                and action.get_navigation_type() == WebKit2.NavigationType.LINK_CLICKED
-                and not action.get_frame_name() and security.loadable(uri)
-                and self._peek_held(action.get_modifiers())):
-            # The user held the peek key and clicked a link: show it in a card.
-            decision.ignore()
-            GLib.idle_add(self.win.open_peek, self, uri)
-            return True
-        if (verdict == "allow" and kind == types.NAVIGATION_ACTION and not self.peek
-                and action.get_navigation_type() == WebKit2.NavigationType.LINK_CLICKED
-                and not action.get_frame_name() and action.is_user_gesture()
-                and security.loadable(uri)):
-            mods = int(action.get_modifiers())
-            settings = self.win.store.settings
-            if (settings["links_option_split"] and self.win.split_on()
-                    and mods & shortcuts.ALT_BIT and not mods & (shortcuts.SHIFT_BIT | shortcuts.CTRL_BIT)
-                    and not self._pinned):
-                # Alt+click: the page opens beside this one in Split View.
-                decision.ignore()
-                GLib.idle_add(self.win.open_beside, self, uri)
-                return True
-            if self._pinned and settings["pins_links_new_tab"] and not pins.same_page(self.url, uri):
-                # A link in a pin opens in a loose tab. The pin stays on its page.
-                decision.ignore()
-                GLib.idle_add(self.win.open_tab, uri, self.private, False, "", False, True)
-                return True
-            fixed = self.win.clean_url(uri, self.private)
-            if fixed != uri or (settings["privacy_https_first"] and privacy.upgrade(uri)):
-                # Remove click trackers, or try HTTPS: load again through Tab.load.
-                decision.ignore()
-                GLib.idle_add(self.load, fixed)
-                return True
+        # Never rewrite or redirect a navigation here. WebKit does not say which
+        # frame navigates, and an iframe must not be able to replace the page.
+        # The top-frame script (resources/click.js) does link cleaning, peek,
+        # split and pin links. See _on_click_message.
         if (verdict == "external" and security.uri_scheme(uri) == "mailto"
                 and action.is_user_gesture() and not self.peek
                 and self.win.store.settings["mail_webmail"] != "none"):
@@ -355,15 +382,8 @@ class Tab:
             GLib.idle_add(self.win.open_mailto, uri)
             return True
         if verdict == "allow":
-            nav = action.get_navigation_type()
-            # Limit: WebKit does not say if a navigation is for the main frame.
-            # Retune the shield only for user-started navigation of the main
-            # frame (no frame name). A redirect or a script navigation is not
-            # covered. Tab.load always tunes the shield for its own URL.
-            if (kind == types.NAVIGATION_ACTION and not action.get_frame_name()
-                    and nav in [getattr(WebKit2.NavigationType, n)
-                                for n in TOP_NAV_TYPES]):
-                self.tune_shield(store.host_of(uri))
+            if kind == types.NAVIGATION_ACTION:
+                self._navigation_started(action, uri)
             decision.use()
         else:
             decision.ignore()
@@ -371,9 +391,67 @@ class Tab:
                 GLib.idle_add(self.win.confirm_external, uri, self.host)
         return True
 
-    def _peek_held(self, state):
-        """Return True if STATE has the modifier key of the peek setting."""
-        return shortcuts.peek_held(self.win.store.settings["peek_modifier"], state)
+    def _navigation_started(self, action, uri):
+        """Retune the shield and drop a stale https try for a navigation of the top page.
+
+        WebKit does not say which frame navigates. A link click counts as
+        top-frame only if the top-frame script saw that click. Back, forward and
+        reload may come from a frame: they only clear the https try, which is safe.
+        """
+        names = WebKit2.NavigationType
+        nav = action.get_navigation_type()
+        if nav in (names.BACK_FORWARD, names.RELOAD):
+            self._https_try = None
+            self.tune_shield(store.host_of(uri))
+            return
+        if nav == names.LINK_CLICKED and self._top_click_is(uri):
+            if self._https_try and uri != self._https_try[0]:
+                self._https_try = None
+            self.tune_shield(store.host_of(uri))
+
+    def _top_click_is(self, uri):
+        """Return True if the top-frame script reported a click on URI just now."""
+        seen = self._top_click
+        return (seen is not None and seen[0] == uri
+                and time.monotonic() - seen[1] < CLICK_TTL_S)
+
+    def _on_click_message(self, _manager, result):
+        """A link click that the top-frame script reports. Check it. Then act."""
+        value = result.get_js_value() if hasattr(result, "get_js_value") else result
+        if value is None or not value.is_string():
+            return
+        try:
+            data = json.loads(value.to_string())
+        except ValueError:
+            return
+        kind = data.get("k") if isinstance(data, dict) else None
+        uri = data.get("u") if isinstance(data, dict) else None
+        if (not isinstance(uri, str) or len(uri) > MAX_CLICK_URI
+                or not security.loadable(uri)
+                or security.scheme_decision(uri, True) != "allow"):
+            return
+        if kind == "click":
+            self._top_click = (uri, time.monotonic())
+            return
+        if self.view is None:
+            return
+        settings = self.win.store.settings
+        if kind == "peek" and not self.peek and settings["peek_modifier"] != "off":
+            GLib.idle_add(self.win.open_peek, self, uri)
+        elif (kind == "split" and not self.peek and not self._pinned
+                and settings["links_option_split"] and self.win.split_on()):
+            # Alt+click: the page opens beside this one in Split View.
+            GLib.idle_add(self.win.open_beside, self, uri)
+        elif (kind == "pin" and not self.peek and self._pinned
+                and settings["pins_links_new_tab"]):
+            if pins.same_page(self.url, uri):
+                GLib.idle_add(self.load, uri, True)
+            else:
+                # A link in a pin opens in a loose tab. The pin stays on its page.
+                GLib.idle_add(self.win.open_tab, uri, self.private, False, "", False, True)
+        elif kind == "nav" and settings["privacy_https_first"]:
+            # An http link: load it through Tab.load, which tries https first.
+            GLib.idle_add(self.load, uri, True)
 
     def _site_may_popup(self):
         """Return True if the user let this site open pop-ups. Never in a private tab."""
@@ -402,6 +480,11 @@ class Tab:
         """Tell the window which link is under the pointer."""
         uri = hit.get_link_uri() if hit.context_is_link() else None
         self.win.link_hover(self, uri)
+
+    def _on_button(self, _view, _event):
+        """A click in the page ends the chance of Ctrl+Z to reopen a tab."""
+        self.win._undo_ok = False
+        return False
 
     def _on_leave(self, _view, _event):
         self.win.link_hover(self, None)

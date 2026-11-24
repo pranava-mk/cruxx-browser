@@ -148,7 +148,8 @@ def _open_copy(path, tmp):
     target = os.path.join(tmp, "db.sqlite")
     shutil.copyfile(path, target)
     wal = path + "-wal"
-    if os.path.isfile(wal) and not os.path.islink(wal):
+    if (os.path.isfile(wal) and not os.path.islink(wal)
+            and os.path.getsize(wal) <= FILE_MAX):
         shutil.copyfile(wal, target + "-wal")
     conn = sqlite3.connect("file:%s?mode=ro" % target.replace("?", "%3f"), uri=True)
     conn.text_factory = lambda raw: raw.decode("utf-8", "replace")
@@ -193,7 +194,8 @@ def chromium_bookmarks(profile, cap=BOOKMARK_CAP):
             return []
         with open(path, "r", encoding="utf-8") as handle:
             return parse_chromium_bookmarks(json.load(handle), cap)
-    except (OSError, ValueError, UnicodeDecodeError):
+    except (OSError, ValueError, UnicodeDecodeError, RecursionError):
+        # RecursionError: a file with very deep JSON. It is not usable.
         return []
 
 

@@ -4,7 +4,7 @@ function (config) {
   // already is measured and left alone. Runs in the isolated world.
   var W = window;
   if (W.__cruxxDusk) { W.__cruxxDusk.update(config); return; }
-  var CLASS = "__cruxx-dusk", STYLE = "__cruxx-dusk-style";
+  var CLASS = "__cruxx-dusk", sheet = null;
   var on = false, measured = null, timer = 0, watching = false, obs = null;
   var CSS = "html." + CLASS + " { filter: invert(1) hue-rotate(180deg) contrast(.85) !important;" +
     " background-color: #fff; }\n" +
@@ -30,13 +30,13 @@ function (config) {
     if (l === null) return false;
     return l < 0.35;
   }
+  // The style element has no id. A page cannot find it by name. If the page
+  // removes it, the next apply puts it back.
   function style() {
-    var s = document.getElementById(STYLE);
-    if (!s && document.documentElement) {
-      s = document.createElement("style");
-      s.id = STYLE;
-      s.textContent = CSS;
-      (document.head || document.documentElement).appendChild(s);
+    if ((!sheet || !sheet.isConnected) && document.documentElement) {
+      sheet = document.createElement("style");
+      sheet.textContent = CSS;
+      (document.head || document.documentElement).appendChild(sheet);
     }
   }
   function apply() {

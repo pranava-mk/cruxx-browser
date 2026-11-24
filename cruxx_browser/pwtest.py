@@ -17,6 +17,11 @@ LOGIN = (b"<!doctype html><title>login</title><form id=f method=post action=/hom
          b"<input id=u name=u type=text><input id=p name=p type=password>"
          b"<button id=b type=submit>Sign in</button></form>")
 HOME = b"<!doctype html><title>home</title><p>Welcome</p>"
+# Click tests (--test-action click-frames): a top link and an iframe with a link.
+FRAMES = (b"<!doctype html><title>frames</title>"
+          b"<a id=top href='/dest.html?fbclid=abc&k=1'>top</a>"
+          b"<iframe id=f src=/inner.html></iframe>")
+INNER = b"<!doctype html><title>inner</title><a id=l href='/dest2.html?fbclid=zzz'>in</a>"
 
 
 class _Handler(http.server.BaseHTTPRequestHandler):
@@ -35,6 +40,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             # Tell the page which Sec-GPC header the request had.
             value = self.headers.get("Sec-GPC") or ""
             self._send(("<html><body>gpc=%s</body></html>" % value[:8]).encode())
+            return
+        if self.path.startswith("/frames"):
+            self._send(FRAMES)
+            return
+        if self.path.startswith("/inner"):
+            self._send(INNER)
             return
         self._send(LOGIN if self.path.startswith("/login") else HOME)
 

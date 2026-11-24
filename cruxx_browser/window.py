@@ -30,6 +30,10 @@ from .widgets import Glyph  # noqa: E402
 
 log = logging.getLogger(__name__)
 CLOSED_CAP = 25
+UNDO_FOCUS_GRACE_S = 0.5
+# Settings that the link-click script of a tab reads. See Tab.click_config.
+CLICK_KEYS = ("privacy_click_ids", "privacy_https_first", "links_option_split",
+              "pins_links_new_tab", "peek_modifier", "split_enabled")
 STATUS_HIDE_MS = 120
 STATUS_FADE_S = 0.12
 PANEL_SLIDE_MS = 190
@@ -283,6 +287,7 @@ class Window(Gtk.ApplicationWindow):
         self.strip_visible = True
         self._fullscreen = False
         self._undo_ok = False
+        self._undo_at = 0.0
         self._esc_armed = 0.0
         self._ctrl_held = False
         self._status_src = 0
@@ -328,6 +333,8 @@ class Window(Gtk.ApplicationWindow):
         self._build()
         self.strip.attach_swipe(self.swipe)
         self.connect("key-press-event", self._on_key)
+        # A focus change ends the chance of Ctrl+Z to reopen a tab.
+        self.connect("set-focus", self._undo_over)
         self.connect("key-release-event", self._on_key_release)
         self.connect("focus-out-event", lambda *_: self.show_key_numbers(False) or self.tab_switcher.finish() or False)
         self.connect("window-state-event", self._on_state)
@@ -580,6 +587,9 @@ class Window(Gtk.ApplicationWindow):
         except (ValueError, OSError) as exc:
             log.warning("setting not saved: %s", exc)
             return False
+        if key in CLICK_KEYS:
+            for tab in self.all_tabs():
+                tab.push_click()
         if key == "shield_enabled":
             for tab in self.all_tabs():
                 if tab.view is not None:
@@ -666,23 +676,32 @@ class Window(Gtk.ApplicationWindow):
         return True
 
     def _set_proxy(self, ctx):
-        """Give one web context the proxy of the settings (or the system proxy)."""
+        """Give one web context the proxy of the settings (or the system proxy).
+
+        Return False if the mode is a custom proxy but its fields are not valid.
+        The context then gets the system proxy. The caller tells the user.
+        """
         s = self.store.settings
         manager = ctx.get_website_data_manager()
         uri = privacy.proxy_uri(s["privacy_proxy"], s["privacy_proxy_host"],
                                 s["privacy_proxy_port"])
         if uri is None:
             manager.set_network_proxy_settings(WebKit2.NetworkProxyMode.DEFAULT, None)
-            return
+            if s["privacy_proxy"] != "system":
+                log.warning("custom proxy fields are not valid: using the system proxy")
+                return False
+            return True
         # A proxy that fails must not let the page go out direct. Only the local names go direct.
         manager.set_network_proxy_settings(
             WebKit2.NetworkProxyMode.CUSTOM,
             WebKit2.NetworkProxySettings.new(uri, list(privacy.PROXY_DIRECT)))
+        return True
 
     def apply_proxy(self):
         """Set the proxy on every context: the main one, each space, and private tabs."""
-        for ctx in self.all_contexts() + [self.ephemeral_ctx]:
-            self._set_proxy(ctx)
+        results = [self._set_proxy(ctx) for ctx in self.all_contexts() + [self.ephemeral_ctx]]
+        if not all(results) and hasattr(self, "toast_label"):
+            self.toast("Proxy fields are not valid. Using the system proxy.")
 
     @property
     def spaces_on(self):
@@ -1055,11 +1074,13 @@ class Window(Gtk.ApplicationWindow):
         self._release_float(tab)
         view = tab.view
         if view is not None:
+            # Close the https try first. A dying view must not start a fallback load.
+            tab._https_try = None
+            tab.view = None
             parent = view.get_parent()
             if parent is not None:
                 parent.remove(view)
             view.destroy()
-            tab.view = None
 
     def _show(self, tab):
         """Show TAB. If it is in a pair, show the pair. TAB is the focused pane."""
@@ -1922,9 +1943,13 @@ class Window(Gtk.ApplicationWindow):
     # email links
     def open_mailto(self, uri):
         """Open the mailto: link URI in the webmail of the setting. Return True if it did."""
-        url = webmail.compose_url(self.store.settings["mail_webmail"], uri)
+        provider = self.store.settings["mail_webmail"]
+        url = webmail.compose_url(provider, uri)
         if url is None:
-            self.toast("Choose a webmail for email links in Settings, General.")
+            if provider == "none":
+                self.toast("To open email links here, choose a webmail in Settings, General.")
+            else:
+                self.toast("This email link is too long or not valid for your webmail.")
             return False
         self.open_tab(url)
         return True
@@ -2124,6 +2149,7 @@ class Window(Gtk.ApplicationWindow):
         self.show_field_if_blank()
         # Ctrl+Z reopens this tab while closing it is the last thing done.
         self._undo_ok = bool(closed_url)
+        self._undo_at = time.monotonic()
 
     def reopen_closed(self):
         if self.closed:
@@ -2676,9 +2702,22 @@ class Window(Gtk.ApplicationWindow):
                 download.cancel()
             else:
                 folder = os.path.dirname(path)
-                final = os.path.join(folder, security.safe_download_name(os.path.basename(path)))
-                item["name"] = os.path.basename(final)
+                safe = security.safe_download_name(os.path.basename(path))
+                final = os.path.join(folder, safe)
+                if final != path:
+                    # The name changed. The user did not confirm this file.
+                    # Take a free name, so that nothing gets overwritten.
+                    try:
+                        safe, final = security.reserve_name(folder, safe)
+                    except OSError as exc:
+                        log.warning("download destination failed: %s", exc)
+                        item["failed"] = True
+                        download.cancel()
+                        self.panel.schedule()
+                        return
+                item["name"] = safe
                 item["dir"] = folder
+                # The chooser asked about an old file, or the empty file is ours.
                 download.set_allow_overwrite(True)
                 download.set_destination(GLib.filename_to_uri(final, None))
             self.panel.schedule()
@@ -2814,11 +2853,24 @@ class Window(Gtk.ApplicationWindow):
         return not tab.url or tab.url == "about:blank"
 
     # keyboard
+    def _undo_over(self, *_args):
+        """A focus change ends the chance of Ctrl+Z to reopen a tab.
+
+        The close itself moves the focus. Ignore that for a short time.
+        """
+        if time.monotonic() - self._undo_at > UNDO_FOCUS_GRACE_S:
+            self._undo_ok = False
+        return False
+
     def _on_key(self, _widget, event):
         # Super counts as Ctrl, like Cmd on the Mac. Hyprland takes the Super
         # keys that it binds. Only the others come here.
         ctrl, shift, alt = shortcuts.modifiers(event.state)
         name = Gdk.keyval_name(Gdk.keyval_to_lower(event.keyval)) or ""
+        if name != "z" and not name.endswith(("_L", "_R")):
+            # Any other key ends the chance of Ctrl+Z to reopen a tab. In a page,
+            # the key can be text, and Ctrl+Z must undo that text.
+            self._undo_ok = False
         if name in ("Control_L", "Control_R") and not shift and not alt:
             self.show_key_numbers(True)
         if name in ("escape", "Escape") and self.tab_switcher.is_active():
