@@ -31,6 +31,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        if self.path.startswith("/hdr"):
+            # Tell the page which Sec-GPC header the request had.
+            value = self.headers.get("Sec-GPC") or ""
+            self._send(("<html><body>gpc=%s</body></html>" % value[:8]).encode())
+            return
         self._send(LOGIN if self.path.startswith("/login") else HOME)
 
     def do_POST(self):

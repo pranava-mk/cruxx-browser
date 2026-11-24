@@ -9,7 +9,8 @@ gi.require_version("Gdk", "3.0")
 gi.require_version("WebKit2", "4.1")
 from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
-from . import browsetest, looktest, omnibox, pintest, pwtest, spacetest, store, tabtest  # noqa: E402
+from . import (browsetest, looktest, omnibox, pintest, privacytest, pwtest,  # noqa: E402
+               spacetest, store, tabtest)
 from .shield import Shield  # noqa: E402
 from .window import Window  # noqa: E402
 
@@ -85,7 +86,8 @@ class CruxxApp(Gtk.Application):
         if opts.test_action in pintest.ACTIONS or opts.test_action in spacetest.ACTIONS \
                 or opts.test_action in tabtest.ACTIONS \
                 or opts.test_action in looktest.ACTIONS \
-                or opts.test_action in browsetest.ACTIONS:
+                or opts.test_action in browsetest.ACTIONS \
+                or opts.test_action in privacytest.ACTIONS:
             # The pin tests use pages of a local server. They never use the network.
             self.pw_server, self.pw_port = pwtest.start_server()
             opts.test_url = "http://127.0.0.1:%d/start.html" % self.pw_port
@@ -119,6 +121,14 @@ class CruxxApp(Gtk.Application):
         else:
             GLib.idle_add(self._restore, self._urls(opts), 1 if opts.private else 0)
             GLib.idle_add(self._open_mail, opts)
+            if opts.launcher:
+                GLib.idle_add(self._launcher)
+
+    def _launcher(self):
+        """Raise the window with a blank tab. The address field shows over it."""
+        self.window.present()
+        self.window.open_tab()
+        return False
 
     def _restore(self, urls, private):
         self.window.restore_session(urls, private)
@@ -183,6 +193,8 @@ class CruxxApp(Gtk.Application):
             return tabtest.Driver(self, action, self.pw_port).start()
         if action in looktest.ACTIONS:
             return looktest.Driver(self, action, self.pw_port).start()
+        if action in privacytest.ACTIONS:
+            return privacytest.Driver(self, action, self.pw_port).start()
         if action in browsetest.ACTIONS:
             return browsetest.Driver(self, action, self.pw_port).start()
         if action == "wall":
@@ -217,6 +229,8 @@ class CruxxApp(Gtk.Application):
                 continue
             self.window.open_tab(url)
         self._open_mail(opts)
+        if opts.launcher:
+            self._launcher()
         if opts.private:
             self.window.open_tab(private=True)
         self.window.present()

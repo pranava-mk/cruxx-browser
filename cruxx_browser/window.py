@@ -11,8 +11,8 @@ gi.require_version("Gdk", "3.0")
 gi.require_version("WebKit2", "4.1")
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango, WebKit2  # noqa: E402
 
-from . import (cleanlink, floatvideo, glass, memory, motion, omnibox, pins,  # noqa: E402
-               power, reorder, security, shortcuts, sleep, spaces, store, tabmenu,
+from . import (cleanlink, floatvideo, glass, keymap, memory, motion, omnibox,  # noqa: E402
+               pins, power, privacy, reorder, security, shortcuts, sleep, spaces, store, tabmenu,
                tabplace, theme, webmail)
 from .forms import confirm  # noqa: E402
 from . import passwords as passwords_mod  # noqa: E402
@@ -294,6 +294,7 @@ class Window(Gtk.ApplicationWindow):
         self.sleep_override_min = None
         self._external_open = False
         self.peek = None
+        self.peek_source = None
         self.floats = {}
         self._toast_src = 0
         self._animate = False
@@ -317,6 +318,7 @@ class Window(Gtk.ApplicationWindow):
         for ctx in (self.persistent_ctx, self.ephemeral_ctx):
             ctx.connect("download-started", self._on_download_started)
         self.apply_spelling()
+        self.apply_proxy()
         self.swipe = SpaceSwipe(self)
         self._build()
         self.strip.attach_swipe(self.swipe)
@@ -611,10 +613,49 @@ class Window(Gtk.ApplicationWindow):
         elif key == "page_zoom":
             for tab in self.all_tabs():
                 self.apply_zoom(tab)
+        elif key == "spaces":
+            if not value and self.space_index != 0:
+                self.switch_space(0)
+            self.strip.spacebar._shown = None
+            self.refresh()
+        elif key in ("privacy_proxy", "privacy_proxy_host", "privacy_proxy_port"):
+            self.apply_proxy()
+        elif key == "privacy_gpc":
+            for tab in self.all_tabs():
+                tab.update_hidden_script()
+        elif key == "wheel_smooth":
+            for tab in self.all_tabs():
+                if tab.view is not None:
+                    security.set_smooth(tab.view.get_settings(), value)
+        elif key == "links_peek_stays" and not value and self.peek is not None:
+            self.close_peek(refocus=False)
         elif key == "reader_follows" and self.active is not None and self.active.reader:
             self.active.reader = False
             self.toggle_reader()
         return True
+
+    def _set_proxy(self, ctx):
+        """Give one web context the proxy of the settings (or the system proxy)."""
+        s = self.store.settings
+        manager = ctx.get_website_data_manager()
+        uri = privacy.proxy_uri(s["privacy_proxy"], s["privacy_proxy_host"],
+                                s["privacy_proxy_port"])
+        if uri is None:
+            manager.set_network_proxy_settings(WebKit2.NetworkProxyMode.DEFAULT, None)
+            return
+        # A proxy that fails must not let the page go out direct. Only the local names go direct.
+        manager.set_network_proxy_settings(
+            WebKit2.NetworkProxyMode.CUSTOM,
+            WebKit2.NetworkProxySettings.new(uri, list(privacy.PROXY_DIRECT)))
+
+    def apply_proxy(self):
+        """Set the proxy on every context: the main one, each space, and private tabs."""
+        for ctx in self.all_contexts() + [self.ephemeral_ctx]:
+            self._set_proxy(ctx)
+
+    @property
+    def spaces_on(self):
+        return self.store.settings["spaces"]
 
     def apply_spelling(self):
         """Turn the spell checker of every web context on or off."""
@@ -688,9 +729,9 @@ class Window(Gtk.ApplicationWindow):
                 types |= int(getattr(WebKit2.WebsiteDataTypes, name))
         return WebKit2.WebsiteDataTypes(types)
 
-    def _each_context(self, run, done):
+    def _each_context(self, run, done, contexts=None):
         """Call RUN(ctx, finished) for every context. Then call DONE(ok) once."""
-        contexts = self.all_contexts()
+        contexts = contexts or self.all_contexts()
         state = {"left": len(contexts), "ok": True}
 
         def one(good):
@@ -702,9 +743,17 @@ class Window(Gtk.ApplicationWindow):
         for ctx in contexts:
             run(ctx, one)
 
-    def clear_website_data(self, done=None):
+    def clear_website_cache(self, done=None):
+        """Remove only the caches (what was fetched to draw pages), in every context."""
+        types = 0
+        for name in ("MEMORY_CACHE", "DISK_CACHE", "OFFLINE_APPLICATION_CACHE"):
+            types |= int(getattr(WebKit2.WebsiteDataTypes, name))
+        self.clear_website_data(done, WebKit2.WebsiteDataTypes(types),
+                                self.all_contexts() + [self.ephemeral_ctx])
+
+    def clear_website_data(self, done=None, types=None, contexts=None):
         """Remove all website data of the normal profile, in every space."""
-        types = self._all_types()
+        types = types if types is not None else self._all_types()
 
         def run(ctx, finished):
             manager = ctx.get_website_data_manager()
@@ -720,7 +769,7 @@ class Window(Gtk.ApplicationWindow):
 
             manager.clear(types, 0, None, cleared)
 
-        self._each_context(run, done)
+        self._each_context(run, done, contexts)
 
     def clear_site_data(self, host, done=None):
         """Remove the website data records of HOST only, in every space."""
@@ -926,6 +975,7 @@ class Window(Gtk.ApplicationWindow):
             ctx = create_persistent_context(data, cache)
             ctx.connect("download-started", self._on_download_started)
             ctx.set_spell_checking_enabled(self.store.settings["autocorrect"])
+            self._set_proxy(ctx)
             self.space_ctxs[space.id] = ctx
         return ctx
 
@@ -1092,6 +1142,18 @@ class Window(Gtk.ApplicationWindow):
         self._pair(tab, partner)
         if fresh:
             self.focus_omnibox()
+
+    def open_beside(self, source, uri):
+        """Open URI in a new tab and pair it with SOURCE (Alt+click on a link)."""
+        if source not in self.tabs or source.pinned or self.split_of(source) or source.floating:
+            self.open_tab(uri, private=source.private, clean=True)
+            return False
+        if source is not self.active:
+            self.select_tab(source)
+        other = self.open_tab(uri, private=source.private, background=True, clean=True,
+                              opener=source, link="front")
+        self._pair(source, other)
+        return False
 
     def split_with(self, other):
         """Pair the current tab with OTHER (a tab that the user dropped)."""
@@ -1277,7 +1339,8 @@ class Window(Gtk.ApplicationWindow):
 
     def go_to_space(self, index):
         """Go to space INDEX. The pages of the column slide (see spaceswipe.py)."""
-        self.swipe.slide_to(index)
+        if self.spaces_on:
+            self.swipe.slide_to(index)
 
     def cycle_space(self, delta):
         self.go_to_space(spaces.step(self.space_index, len(self.spaces), delta))
@@ -1563,10 +1626,30 @@ class Window(Gtk.ApplicationWindow):
         if peek.view is None:
             return False
         self.peek = peek
+        self.peek_source = source
         self._set_peek_head(peek)
         self.peek_layer.show()
         peek.view.grab_focus()
         return False
+
+    def _peek_for_tab(self, tab):
+        """Tab TAB comes forward. The peek card follows its setting.
+
+        With "Peek stays with its tab" the card hides while another tab shows
+        and comes back with its tab. Without it, a tab change closes the card.
+        """
+        if self.peek is None:
+            return
+        keeps = self.store.settings["links_peek_stays"]
+        if keeps and tab is self.peek_source:
+            self.peek_layer.show()
+        elif keeps and self.peek_source in self.all_tabs():
+            self.peek_layer.hide()
+        else:
+            self.close_peek(refocus=False)
+
+    def peek_shown(self):
+        return self.peek is not None and self.peek_layer.get_visible()
 
     def add_peek_view(self, tab):
         tab.view.show()
@@ -1581,6 +1664,7 @@ class Window(Gtk.ApplicationWindow):
         if tab is None:
             return
         self.peek = None
+        self.peek_source = None
         self.peek_layer.hide()
         self._destroy_view(tab)
         if refocus and self.active is not None and self.active.view is not None:
@@ -1592,6 +1676,7 @@ class Window(Gtk.ApplicationWindow):
         if tab is None or tab.view is None:
             return
         self.peek = None
+        self.peek_source = None
         self.peek_layer.hide()
         tab.peek = False
         handler = getattr(tab, "peek_close_id", 0)
@@ -1838,6 +1923,7 @@ class Window(Gtk.ApplicationWindow):
         self.strip.sync(self.shown_tabs(), self.active, animate)
         self.strip.spacebar.sync(self.spaces, self.space_index, self.side == "top",
                                  self.store.settings["space_buttons"])
+        self.strip.spacebar.set_visible(self.spaces_on)
         if not self.swipe.busy:
             self.strip.set_wash(self.space.colour)
         self._set_title()
@@ -1866,7 +1952,7 @@ class Window(Gtk.ApplicationWindow):
         a tab that a link opens. The setting "New tab position" decides the place.
         """
         if clean and url:
-            url = cleanlink.clean_link(url)
+            url = self.clean_url(url, private)
         settings = self.store.settings
         tab = Tab(self, url, title, pinned, private)
         self._animate = not self._no_anim
@@ -1902,6 +1988,12 @@ class Window(Gtk.ApplicationWindow):
                     return True
         return False
 
+    def clean_url(self, url, private=False):
+        """Return URL without click trackers if the setting is on. Private tabs always."""
+        if private or self.store.settings["privacy_click_ids"]:
+            return cleanlink.clean_link(url)
+        return url
+
     def open_in_current(self, url, clean=False):
         if self.active is None:
             self.open_tab(url, clean=clean)
@@ -1912,7 +2004,7 @@ class Window(Gtk.ApplicationWindow):
         if tab not in self.shown_tabs():
             return
         self.close_find()
-        self.close_peek(refocus=False)
+        self._peek_for_tab(tab)
         self.hide_prompts(refocus=False)
         self._hide_status()
         self._undo_ok = False
@@ -1946,7 +2038,7 @@ class Window(Gtk.ApplicationWindow):
         """
         tab = self.active
         if (tab is None or tab.floating or tab.peek or not self._is_blank(tab)
-                or self.split_of(tab) is not None or self.peek is not None
+                or self.split_of(tab) is not None or self.peek_shown()
                 or self.prompt.is_open() or self.switcher.is_open()
                 or self.panel.is_open()):
             return
@@ -1968,6 +2060,8 @@ class Window(Gtk.ApplicationWindow):
             # Close does not remove a pin. It puts the pin down.
             self.put_down(tab)
             return
+        if self.peek is not None and self.peek_source is tab:
+            self.close_peek(refocus=False)
         index = self.tabs.index(tab)
         closed_url = not tab.private and bool(tab.url)
         if not tab.private and tab.url:
@@ -2094,6 +2188,9 @@ class Window(Gtk.ApplicationWindow):
         in a new loose tab.
         """
         if not tab.pinned or tab not in self.tabs:
+            return None
+        if not self.store.settings["pins_command_new_tab"]:
+            self.select_tab(tab)
             return None
         if not tab.wandered:
             return self.open_tab(tab.home or tab.url, clean=False)
@@ -2692,7 +2789,12 @@ class Window(Gtk.ApplicationWindow):
             if name == "Right":
                 return self._do(self._forward)
             if len(name) == 1 and name in "123456789" and not shift:
-                return self._do(lambda: self.go_to_space(int(name) - 1))
+                what = shortcuts.number_action(
+                    False, True, self.store.settings["spaces_command_numbers"] and self.spaces_on)
+                if what == "tab":
+                    return self._do(lambda: self.jump(int(name)))
+                if self.spaces_on:
+                    return self._do(lambda: self.go_to_space(int(name) - 1))
             return False
         if not ctrl:
             return False
@@ -2717,15 +2819,17 @@ class Window(Gtk.ApplicationWindow):
         if name in ("Tab", "ISO_Left_Tab"):
             return self._do(lambda: self.cycle(-1 if shift or name == "ISO_Left_Tab" else 1))
         if len(name) == 1 and name in "123456789" and not shift:
+            what = shortcuts.number_action(
+                True, False, self.store.settings["spaces_command_numbers"] and self.spaces_on)
+            if what == "space":
+                return self._do(lambda: self.go_to_space(int(name) - 1))
             return self._do(lambda: self.jump(int(name)))
         if (name == "z" and not shift and not alt and self._undo_ok
                 and self.store.settings["tabs_undo_reopens"]):
             self._undo_ok = False
             return self._do(self.reopen_closed)
-        if shift:
-            action = shortcuts.SHIFT.get(name)
-        else:
-            action = shortcuts.plain_action(name, event.state)
+        action = keymap.match(self.store.settings["shortcut_keys"], name, shift, ctrl,
+                              shortcuts.super_held(event.state))
         return self._do(getattr(self, action)) if action else False
 
     def show_key_numbers(self, on):
@@ -2754,7 +2858,7 @@ class Window(Gtk.ApplicationWindow):
         return True
 
     def _escape(self):
-        if self.peek is not None:
+        if self.peek_shown():
             self.close_peek()
         elif self.prompt.is_open() or self.switcher.is_open():
             self.hide_prompts()

@@ -19,6 +19,9 @@ def build_parser():
     # Omarchy's omarchy-launch-browser sends --incognito to most browsers.
     parser.add_argument("--private", "--incognito", "--private-window",
                         dest="private", action="store_true", help="open a private tab")
+    parser.add_argument("--launcher", action="store_true",
+                        help="raise the browser with a new tab and its address field "
+                             "(bind this command to a key in your compositor)")
     parser.add_argument("--test-url", help=argparse.SUPPRESS)
     parser.add_argument("--test-sleep", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--test-action", choices=("wall", "peek", "peek-adopt", "float",
@@ -34,7 +37,8 @@ def build_parser():
                                                   "tab-split", "tab-close",
                                                   "blank-field", "address-commands",
                                                   "look-dusk", "look-misc", "browse-misc",
-                                                  "settings-tabs", "settings-browsing"),
+                                                  "settings-tabs", "settings-browsing",
+                                                  "privacy-misc"),
                         help=argparse.SUPPRESS)
     # Write a PNG of the main window just before a test run ends.
     parser.add_argument("--test-shot", metavar="FILE", help=argparse.SUPPRESS)

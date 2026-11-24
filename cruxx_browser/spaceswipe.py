@@ -70,7 +70,7 @@ class SpaceSwipe:
         return self.sliding is not None or self.tracker.active
 
     def can_new(self):
-        return len(self.win.spaces) < spaces.MAX_SPACES
+        return self.win.spaces_on and len(self.win.spaces) < spaces.MAX_SPACES
 
     @property
     def here(self):
@@ -83,7 +83,8 @@ class SpaceSwipe:
         tracker = self.tracker
         tracker.vertical = self.vertical
         tracker.page = self.page_size()
-        tracker.begin(self.now(), self.here, len(self.win.spaces), self.can_new())
+        tracker.begin(self.now(), self.here,
+                      len(self.win.spaces) if self.win.spaces_on else 1, self.can_new())
         self._following = False
 
     def moved(self, dx, dy):
@@ -211,7 +212,8 @@ class SpaceSwipe:
     def slide_to(self, index):
         """Go to space INDEX with a slide of the pages. Return True if it began."""
         win = self.win
-        if index == self.here or not 0 <= index < len(win.spaces):
+        if (not win.spaces_on or index == self.here
+                or not 0 <= index < len(win.spaces)):
             return False
         self.finish_now()
         if motion.reduced() or not self.pager.get_mapped():

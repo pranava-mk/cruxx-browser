@@ -10,7 +10,7 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("WebKit2", "4.1")
 from gi.repository import Gdk, Gio, GLib, WebKit2  # noqa: E402
 
-from . import cleanlink, pins, security, store  # noqa: E402
+from . import cleanlink, pins, privacy, security, shortcuts, store  # noqa: E402
 
 log = logging.getLogger(__name__)
 WORLD = "cruxx"
@@ -151,6 +151,7 @@ class Tab:
         settings = WebKit2.Settings()
         security.apply_settings(settings, win.opts.dev, log)
         security.set_media_click(settings, win.store.settings["media_click"])
+        security.set_smooth(settings, win.store.settings["wheel_smooth"])
         view = WebKit2.WebView(
             web_context=win.context_for(self),
             user_content_manager=manager,
@@ -188,18 +189,25 @@ class Tab:
             self.load(url)
         return view
 
-    def load(self, url, clean=False):
+    def load(self, url, clean=False, skip_https=False):
         """Load URL. Set the shield state for its host just before the load.
 
         If CLEAN is true, the user started the load: remove tracking parameters.
         """
         if clean:
-            url = cleanlink.clean_link(url)
+            url = self.win.clean_url(url, self.private)
         if not security.loadable(url):
             log.debug("load refused: scheme not allowed")
             return
         self.ensure_view()
         view = self.view
+        # "Try HTTPS first": load the https address. If it fails, load the http one.
+        self._https_try = None
+        if not skip_https and self.win.store.settings["privacy_https_first"]:
+            upgraded = privacy.upgrade(url)
+            if upgraded and security.loadable(upgraded):
+                self._https_try = (upgraded, url)
+                url = upgraded
         self.stored_url = url
         host = store.host_of(url)
 
@@ -208,7 +216,15 @@ class Tab:
             if view is None or self.view is not view:
                 return
             self.tune_shield(host)
-            view.load_uri(url)
+            if self.private or self.win.store.settings["privacy_gpc"]:
+                # Global Privacy Control: the header goes with each load that we start.
+                request = WebKit2.URIRequest.new(url)
+                headers = request.get_http_headers()
+                if headers is not None:
+                    headers.append(*privacy.GPC_HEADER)
+                view.load_request(request)
+            else:
+                view.load_uri(url)
 
         self.win.shield.when_ready(start)
 
@@ -229,6 +245,11 @@ class Tab:
             source, WebKit2.UserContentInjectedFrames.TOP_FRAME,
             WebKit2.UserScriptInjectionTime.START, WORLD, None, None))
         self.manager.add_script(self.win.passwords.user_script())
+        if self.private or self.win.store.settings["privacy_gpc"]:
+            # The page world: a site reads navigator.globalPrivacyControl there.
+            self.manager.add_script(WebKit2.UserScript.new(
+                privacy.GPC_SCRIPT, WebKit2.UserContentInjectedFrames.ALL_FRAMES,
+                WebKit2.UserScriptInjectionTime.START, None, None))
         if self.win.dusk_on():
             self.manager.add_script(WebKit2.UserScript.new_for_world(
                 js_call(read_resource("dusk.js"), {"on": True}),
@@ -261,12 +282,24 @@ class Tab:
             self.win.clear_permission_bars(self)
             self.win.passwords.page_started(self)
         if event == WebKit2.LoadEvent.COMMITTED:
+            self._https_try = None
             self.win.apply_zoom(self)
         self.win.load_changed(self, event)
         if event == WebKit2.LoadEvent.FINISHED:
             self.win.passwords.page_finished(self)
 
-    def _on_load_failed(self, _view, _event, _uri, _error):
+    def _https_fallback(self, uri):
+        """The https try failed. Load the http address. Return True if it began."""
+        tried = getattr(self, "_https_try", None)
+        if not tried or uri != tried[0] or self.view is None:
+            return False
+        self._https_try = None
+        GLib.idle_add(self.load, tried[1], False, True)
+        return True
+
+    def _on_load_failed(self, _view, _event, uri, _error):
+        if self._https_fallback(uri):
+            return True
         self.win.load_failed(self)
         return False
 
@@ -290,6 +323,30 @@ class Tab:
             decision.ignore()
             GLib.idle_add(self.win.open_peek, self, uri)
             return True
+        if (verdict == "allow" and kind == types.NAVIGATION_ACTION and not self.peek
+                and action.get_navigation_type() == WebKit2.NavigationType.LINK_CLICKED
+                and not action.get_frame_name() and action.is_user_gesture()
+                and security.loadable(uri)):
+            mods = int(action.get_modifiers())
+            settings = self.win.store.settings
+            if (settings["links_option_split"] and self.win.split_on()
+                    and mods & shortcuts.ALT_BIT and not mods & (shortcuts.SHIFT_BIT | shortcuts.CTRL_BIT)
+                    and not self._pinned):
+                # Alt+click: the page opens beside this one in Split View.
+                decision.ignore()
+                GLib.idle_add(self.win.open_beside, self, uri)
+                return True
+            if self._pinned and settings["pins_links_new_tab"] and not pins.same_page(self.url, uri):
+                # A link in a pin opens in a loose tab. The pin stays on its page.
+                decision.ignore()
+                GLib.idle_add(self.win.open_tab, uri, self.private, False, "", False, True)
+                return True
+            fixed = self.win.clean_url(uri, self.private)
+            if fixed != uri or (settings["privacy_https_first"] and privacy.upgrade(uri)):
+                # Remove click trackers, or try HTTPS: load again through Tab.load.
+                decision.ignore()
+                GLib.idle_add(self.load, fixed)
+                return True
         if (verdict == "external" and security.uri_scheme(uri) == "mailto"
                 and action.is_user_gesture() and not self.peek
                 and self.win.store.settings["mail_webmail"] != "none"):
@@ -316,9 +373,7 @@ class Tab:
 
     def _peek_held(self, state):
         """Return True if STATE has the modifier key of the peek setting."""
-        wanted = {"alt": Gdk.ModifierType.MOD1_MASK, "shift": Gdk.ModifierType.SHIFT_MASK}
-        mask = wanted.get(self.win.store.settings["peek_modifier"])
-        return mask is not None and bool(state & mask)
+        return shortcuts.peek_held(self.win.store.settings["peek_modifier"], state)
 
     def _on_create(self, view, action):
         if not action.is_user_gesture():
@@ -355,6 +410,8 @@ class Tab:
         return self.win.ask_permission(self, request)
 
     def _on_tls_error(self, view, failing_uri, certificate, errors):
+        if self._https_fallback(failing_uri):
+            return True
         self.win.show_tls_error(self, failing_uri, errors)
         return True
 

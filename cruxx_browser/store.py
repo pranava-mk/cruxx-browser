@@ -13,8 +13,8 @@ import tempfile
 import time
 import urllib.parse
 
-from . import (glass, importer, pins, security, sleep, spaces, tabplace, theme, wall,
-               webmail)
+from . import (glass, importer, keymap, pins, privacy, security, sleep, spaces, tabplace,
+               theme, wall, webmail)
 
 log = logging.getLogger(__name__)
 
@@ -81,12 +81,26 @@ DEFAULT_SETTINGS = {
     "reader_follows": False,
     "links_little_tabs": False,
     "page_zoom": 1.0,
+    "spaces": True,
+    "spaces_command_numbers": False,
+    "pins_command_new_tab": True,
+    "pins_links_new_tab": False,
+    "privacy_click_ids": True,
+    "privacy_gpc": True,
+    "privacy_https_first": False,
+    "privacy_proxy": "system",
+    "privacy_proxy_host": "",
+    "privacy_proxy_port": 0,
+    "links_peek_stays": False,
+    "links_option_split": False,
+    "wheel_smooth": True,
+    "shortcut_keys": {},
 }
 # Search engines that the omnibox knows. A test keeps this in step.
 ENGINES = ("duckduckgo", "google", "brave", "startpage", "kagi", "bing", "ecosia",
            "qwant", "custom")
 SLEEP_CHOICES = (0, 15, 30, 60, 120)
-PEEK_MODIFIERS = ("alt", "shift", "off")
+PEEK_MODIFIERS = ("alt", "shift", "alt+shift", "alt+ctrl", "off")
 GLYPHS = ("icon", "letters")
 BOOL_OPTIONS = ("shield_enabled", "restore_session", "sleep_pinned",
                 "keep_awake_enabled", "split_enabled", "passwords_enabled",
@@ -98,11 +112,16 @@ BOOL_OPTIONS = ("shield_enabled", "restore_session", "sleep_pinned",
                 "tabs_new_after_last", "tabs_close_goes_back", "tabs_lazy",
                 "tabs_undo_reopens", "tabs_sleep_dim", "tabs_shortcuts", "tabs_address",
                 "tabs_click_address_only", "media_click", "fullscreen_escape_twice",
-                "autocorrect", "passwords_fill", "reader_follows", "links_little_tabs")
+                "autocorrect", "passwords_fill", "reader_follows", "links_little_tabs",
+                "spaces", "spaces_command_numbers", "pins_command_new_tab",
+                "pins_links_new_tab", "privacy_click_ids", "privacy_gpc",
+                "privacy_https_first", "links_peek_stays", "links_option_split",
+                "wheel_smooth")
 # Choice settings: key -> allowed values.
 CHOICES = {"look": theme.LOOKS, "glyph": GLYPHS, "mail_webmail": webmail.PROVIDERS,
            "peek_modifier": PEEK_MODIFIERS, "engine": ENGINES,
-           "tabs_new_place": tabplace.PLACES, "search_shift": ("off",) + ENGINES}
+           "tabs_new_place": tabplace.PLACES,
+           "privacy_proxy": privacy.PROXY_MODES, "search_shift": ("off",) + ENGINES}
 ZOOM_CHOICES = (0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0)
 PATH_MAX = 4096
 CUSTOM_MAX = 500
@@ -168,6 +187,18 @@ def check_option(key, value):
     if key == "search_custom":
         if clean_custom(value) is not None:
             return clean_custom(value)
+        raise ValueError("bad value for setting %r" % (key,))
+    if key == "privacy_proxy_host":
+        if value == "" or privacy.clean_proxy_host(value) is not None:
+            return privacy.clean_proxy_host(value) or ""
+        raise ValueError("bad value for setting %r" % (key,))
+    if key == "privacy_proxy_port":
+        if privacy.clean_proxy_port(value) is not None:
+            return value
+        raise ValueError("bad value for setting %r" % (key,))
+    if key == "shortcut_keys":
+        if isinstance(value, dict) and keymap.clean_custom(value) == value:
+            return value
         raise ValueError("bad value for setting %r" % (key,))
     if key == "page_zoom":
         if (isinstance(value, (int, float)) and not isinstance(value, bool)
@@ -430,6 +461,13 @@ class Store:
             cleaned = clean(raw.get(key))
             if cleaned is not None:
                 out[key] = cleaned
+        host = raw.get("privacy_proxy_host")
+        if host == "" or privacy.clean_proxy_host(host) is not None:
+            out["privacy_proxy_host"] = privacy.clean_proxy_host(host) or ""
+        port = raw.get("privacy_proxy_port")
+        if privacy.clean_proxy_port(port) is not None:
+            out["privacy_proxy_port"] = port
+        out["shortcut_keys"] = keymap.clean_custom(raw.get("shortcut_keys"))
         zoom = raw.get("page_zoom")
         if (isinstance(zoom, (int, float)) and not isinstance(zoom, bool)
                 and float(zoom) in ZOOM_CHOICES):

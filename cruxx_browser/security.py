@@ -35,6 +35,14 @@ def set_media_click(settings, on):
         pass
 
 
+def set_smooth(settings, on):
+    """Turn smooth scrolling on or off."""
+    try:
+        settings.set_property("enable-smooth-scrolling", bool(on))
+    except TypeError:
+        pass
+
+
 def settings_for(dev):
     """Return the settings table for the DEV flag."""
     table = dict(WEBKIT_SETTINGS)

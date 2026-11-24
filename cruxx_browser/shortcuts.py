@@ -40,6 +40,31 @@ def plain_action(name, state):
     return PLAIN.get(name)
 
 
+def peek_held(mode, state):
+    """Return True if the modifier bits STATE are exactly the peek key MODE.
+
+    MODE is one of "alt", "shift", "alt+shift", "alt+ctrl", "off".
+    """
+    state = int(state)
+    have = (bool(state & ALT_BIT), bool(state & SHIFT_BIT), bool(state & CTRL_BIT))
+    return have == {"alt": (True, False, False), "shift": (False, True, False),
+                    "alt+shift": (True, True, False),
+                    "alt+ctrl": (True, False, True)}.get(mode)
+
+
+def number_action(cmd, alt, swapped):
+    """Return "tab" or "space" for a number key with the modifiers, or None.
+
+    Ctrl or Super+number goes to a tab. Alt+number goes to a space. With SWAPPED
+    (the setting "Ctrl+1 to Ctrl+9 switch spaces") the two change places.
+    """
+    if cmd == alt:
+        return None
+    if cmd:
+        return "space" if swapped else "tab"
+    return "tab" if swapped else "space"
+
+
 # Ctrl or Super + key. The value is the name of a Window method.
 PLAIN = {
     "t": "open_tab", "w": "_close_active", "l": "focus_omnibox", "k": "open_switcher",
@@ -62,7 +87,7 @@ SPECIAL = (
     ("Ctrl or Super+Alt+L", "Passwords"),
     ("Ctrl or Super+Alt+Left, Right", "Move focus to the left or right pane"),
     ("Ctrl or Super+Alt+Page Up, Page Down", "Previous, next space"),
-    ("Alt+1 to Alt+9", "Go to space 1 to 9"),
+    ("Alt+1 to Alt+9", "Go to space 1 to 9 (to tab 1 to 9 with the swap setting)"),
     ("Alt+Left, Alt+Right", "Back, forward"),
     ("Ctrl or Super+Tab, +Shift+Tab", "Next, previous tab"),
     ("Ctrl or Super+Shift+], Shift+[", "Next, previous tab"),
@@ -71,7 +96,8 @@ SPECIAL = (
     ("Ctrl or Super+plus, minus, 0", "Zoom in, zoom out, reset zoom"),
     ("F5", "Reload"),
     ("F11", "Fullscreen"),
-    ("Alt+click on a link", "Peek: show the link in a card (see Tabs in Settings)"),
+    ("Peek key+click on a link", "Peek: show the link in a card (choose the key in Settings)"),
+    ("Alt+click on a link", "Split View, if you turn it on in Settings"),
     ("Esc", "Close peek card, address field, switcher, panel, find bar, or picker"),
 )
 LABELS = {

@@ -12,14 +12,18 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
-from . import (__version__, defaults, importer, omnibox, settingsindex as index,  # noqa: E402
-               shortcuts, store, wall, webmail)
+from . import (__version__, defaults, importer, keymap, omnibox, privacy,  # noqa: E402
+               settingsindex as index, shortcuts, store, wall, webmail)
 from .forms import button, choice, confirm, label, switch  # noqa: E402
 
 # Page titles in the order of the navigation list. Other modules use this.
 SECTIONS = index.PAGE_TITLES
 FIND_PAGE = "Find results"
-PEEK_TEXT = {"alt": "Alt+click", "shift": "Shift+click", "off": "Off"}
+PEEK_TEXT = {"alt": "Alt+click", "shift": "Shift+click", "alt+shift": "Alt+Shift+click",
+             "alt+ctrl": "Alt+Ctrl+click", "off": "Off"}
+ISSUES_URL = "https://github.com/pranava-mk/cruxx-browser/issues"
+RELEASES_URL = "https://github.com/pranava-mk/cruxx-browser/releases"
+LAUNCHER_COMMAND = "cruxx-browser --launcher"
 WALL_TEXT = (("off", "Off"), ("omarchy", "Omarchy wallpaper"), ("color", "Colour"),
              ("gradient", "Gradient"), ("picture", "Picture"))
 SLEEP_TEXT = {0: "Never", 15: "15 minutes", 30: "30 minutes", 60: "1 hour",
@@ -95,6 +99,7 @@ class SettingsWindow(Gtk.Window):
         root.pack_start(split, False, False, 0)
         root.pack_start(right, True, True, 1)
         self.add(root)
+        self._capture = None
         self.connect("key-press-event", self._on_key)
         root.show_all()
         # show_all shows the rows that do not count. Hide them again.
@@ -191,6 +196,8 @@ class SettingsWindow(Gtk.Window):
 
     # ---- keys ----
     def _on_key(self, _w, event):
+        if self._capture is not None:
+            return self._capture(event)
         ctrl = event.state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.SUPER_MASK
                               | Gdk.ModifierType.MOD4_MASK)
         if event.keyval == Gdk.KEY_Escape:
@@ -709,6 +716,74 @@ class SettingsWindow(Gtk.Window):
     def _c_clear_cookies(self):
         return button("Clear cookies and site data…", self._clear_data)
 
+    def _c_clear_cache(self):
+        return button("Clear cache", lambda: self.win.clear_website_cache(
+            lambda ok: self._say("Cache cleared." if ok else "Could not clear the cache.")))
+
+    def _c_privacy_proxy(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        mode = choice([("system", "System settings"), ("http", "HTTP proxy"),
+                       ("socks", "SOCKS5 proxy")], self._opt("privacy_proxy"), lambda v: apply())
+        host = Gtk.Entry()
+        host.set_placeholder_text("Host name or IP address")
+        host.set_max_length(privacy.PROXY_HOST_MAX)
+        host.set_text(self._opt("privacy_proxy_host"))
+        port = Gtk.Entry()
+        port.set_placeholder_text("Port")
+        port.set_max_length(5)
+        port.set_width_chars(7)
+        port.set_text(str(self._opt("privacy_proxy_port") or ""))
+        problem = label("", "cruxx-note", wrap=True)
+        fields = Gtk.Box(spacing=8)
+        for widget in (mode, host, port):
+            fields.pack_start(widget, widget is host, widget is host, 0)
+
+        def apply(*_args):
+            kind = mode.get_active_id() or "system"
+            host.set_sensitive(kind != "system")
+            port.set_sensitive(kind != "system")
+            number = port.get_text().strip()
+            number = int(number) if number.isdigit() else 0
+            text = privacy.proxy_problem(kind, host.get_text(), number)
+            problem.set_text(text or "")
+            if text:
+                return
+            if kind != "system":
+                self.win.set_option("privacy_proxy_host", privacy.clean_proxy_host(host.get_text()))
+                self.win.set_option("privacy_proxy_port", number)
+            self.win.set_option("privacy_proxy", kind)
+
+        host.connect("activate", apply)
+        port.connect("activate", apply)
+        host.connect("focus-out-event", lambda *_: apply() or False)
+        port.connect("focus-out-event", lambda *_: apply() or False)
+        host.set_sensitive(self._opt("privacy_proxy") != "system")
+        port.set_sensitive(self._opt("privacy_proxy") != "system")
+        box.pack_start(fields, False, False, 0)
+        box.pack_start(problem, False, False, 0)
+        return box
+
+    def _c_launcher_on(self):
+        box = Gtk.Box(spacing=8)
+        box.pack_start(label(LAUNCHER_COMMAND, "cruxx-key", selectable=True), False, False, 0)
+
+        def copy():
+            Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(LAUNCHER_COMMAND, -1)
+            self._say("Command copied.")
+
+        box.pack_start(button("Copy", copy), False, False, 0)
+        return box
+
+    def _open_page(self, url):
+        self.win.open_tab(url)
+        self.win.present()
+
+    def _c_about_feedback(self):
+        return button("Open the issues page", lambda: self._open_page(ISSUES_URL))
+
+    def _c_about_notes(self):
+        return button("Open the release notes", lambda: self._open_page(RELEASES_URL))
+
     def _c_clear_hidden(self):
         return button("Clear hidden-element rules", self._clear_hidden)
 
@@ -810,13 +885,94 @@ class SettingsWindow(Gtk.Window):
         return self._list(entries, "None")
 
     def _c_shortcuts_table(self):
-        grid = Gtk.Grid(column_spacing=24, row_spacing=7)
-        for number, (keys, action) in enumerate(shortcuts.rows()):
-            grid.attach(label(keys, "cruxx-key"), 0, number, 1, 1)
-            grid.attach(label(action, "muted", wrap=True), 1, number, 1, 1)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        search = Gtk.SearchEntry()
+        search.set_placeholder_text("Find a key")
+        grid_holder = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        problem = label("", "cruxx-note", wrap=True)
+
+        def custom():
+            return self._opt("shortcut_keys")
+
+        def save(new):
+            if self.win.set_option("shortcut_keys", new):
+                problem.set_text("")
+            else:
+                problem.set_text("Could not save the keys.")
+            fill()
+
+        def stop():
+            self._capture = None
+
+        def change(action):
+            def key(event):
+                name = Gdk.keyval_name(Gdk.keyval_to_lower(event.keyval)) or ""
+                if name in ("Escape", "escape"):
+                    stop()
+                    fill()
+                    return True
+                if name in ("Control_L", "Control_R", "Shift_L", "Shift_R", "Super_L",
+                            "Super_R", "Alt_L", "Alt_R", "Meta_L", "Meta_R"):
+                    return True
+                cmd, shift, alt = shortcuts.modifiers(event.state)
+                combo = keymap.from_event(name, shift, cmd, shortcuts.super_held(event.state))
+                if alt or combo is None:
+                    problem.set_text("This key is not allowed. Use Ctrl or Super with a letter.")
+                    return True
+                new, text = keymap.bind(custom(), action, combo)
+                if text:
+                    problem.set_text(text)
+                    return True
+                stop()
+                save(new)
+                return True
+
+            self._capture = key
+            problem.set_text("Press the new key. Esc cancels.")
+            fill(waiting=action)
+
+        def fill(*_args, waiting=None):
+            for child in grid_holder.get_children():
+                child.destroy()
+            grid = Gtk.Grid(column_spacing=14, row_spacing=6)
+            words = search.get_text().strip().lower()
+            table = keymap.effective(custom())
+            row = 0
+            for action in keymap.ACTIONS:
+                name = shortcuts.LABELS[action]
+                combo = table[action]
+                if words and words not in name.lower() and words not in keymap.label(combo).lower():
+                    continue
+                grid.attach(label(name, "muted", wrap=True), 0, row, 1, 1)
+                key_button = button("Press a key…" if action == waiting else keymap.label(combo),
+                                    lambda a=action: change(a), "cruxx-key")
+                grid.attach(key_button, 1, row, 1, 1)
+                grid.attach(button("Clear", lambda a=action: save(keymap.bind(custom(), a, "")[0])),
+                            2, row, 1, 1)
+                grid.attach(button("Reset", lambda a=action: save(keymap.reset(custom(), a))),
+                            3, row, 1, 1)
+                row += 1
+            if not row:
+                grid.attach(label("No key found", "cruxx-rowdetail"), 0, 0, 1, 1)
+            grid_holder.pack_start(grid, False, False, 0)
+            grid.show_all()
+
+        search.connect("search-changed", fill)
+        box.pack_start(search, False, False, 0)
+        box.pack_start(grid_holder, False, False, 0)
+        box.pack_start(problem, False, False, 0)
+        box.pack_start(button("Reset all keys", lambda: save(keymap.reset(custom()))),
+                       False, False, 0)
+        box.pack_start(label("Fixed keys", "cruxx-note"), False, False, 4)
+        fixed = Gtk.Grid(column_spacing=24, row_spacing=7)
+        for number, (keys, action) in enumerate(shortcuts.SPECIAL):
+            fixed.attach(label(keys, "cruxx-key"), 0, number, 1, 1)
+            fixed.attach(label(action, "muted", wrap=True), 1, number, 1, 1)
         if self.win.opts.dev:
-            grid.attach(label("F12: Web inspector (--dev)", "cruxx-note"), 0, 9999, 2, 1)
-        return grid
+            fixed.attach(label("F12: Web inspector (--dev)", "cruxx-note"), 0, 9999, 2, 1)
+        box.pack_start(fixed, False, False, 0)
+        fill()
+        return box
 
     def _c_about_version(self):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
