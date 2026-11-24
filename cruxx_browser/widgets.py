@@ -16,6 +16,7 @@ from gi.repository import Gdk, Gtk, Pango, PangoCairo  # noqa: E402
 MARK_RADIUS = 0.22
 MARK_TILE_ALPHA = 0.06
 MARK_LETTER = 0.56
+DIM_ALPHA = 0.45
 
 
 def rounded_path(cr, x, y, w, h, r):
@@ -132,6 +133,8 @@ class Mark(Gtk.DrawingArea):
         self.letter_px = letter_px or size * MARK_LETTER
         self.icon = None
         self.letter = ""
+        # A mark of a pin that sleeps is drawn at 45% (upstream "dim").
+        self.dim = False
         self.set_size_request(size, size)
         self.set_halign(Gtk.Align.CENTER)
         self.set_valign(Gtk.Align.CENTER)
@@ -145,9 +148,17 @@ class Mark(Gtk.DrawingArea):
         self.letter = letter
         self.queue_draw()
 
+    def set_dim(self, dim):
+        """Draw the mark faint (a pin that sleeps) or at full strength."""
+        if dim != self.dim:
+            self.dim = dim
+            self.queue_draw()
+
     def _draw(self, widget, cr):
         size = self.size
         ink = _color(widget)
+        fade = DIM_ALPHA if self.dim else 1.0
+        ink = Gdk.RGBA(ink.red, ink.green, ink.blue, ink.alpha * fade)
         if self.icon is not None:
             width, height = self.icon.get_width(), self.icon.get_height()
             if width and height:
@@ -156,7 +167,7 @@ class Mark(Gtk.DrawingArea):
                 cr.scale(size / width, size / height)
                 cr.set_source_surface(self.icon, 0, 0)
                 cr.get_source().set_filter(3)  # best
-                cr.paint()
+                cr.paint_with_alpha(fade)
             return False
         if self.plain:
             draw_letter(widget, cr, self.letter, self.letter_px,

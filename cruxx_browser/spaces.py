@@ -11,7 +11,7 @@ NAME_MAX = 40
 RATIO_MIN = 0.15
 RATIO_MAX = 0.85
 RATIO_DEFAULT = 0.5
-SESSION_VERSION = 2
+SESSION_VERSION = 3
 
 
 class Split:
@@ -43,6 +43,8 @@ class Space:
         self.active = None
         self.splits = []
         self.last_normal = 0
+        # The tab that was active before the active one. See pins.put_down_next.
+        self.previous = None
 
 
 def clamp_ratio(value):

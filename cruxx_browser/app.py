@@ -5,10 +5,11 @@ import signal
 
 import gi
 gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
 gi.require_version("WebKit2", "4.1")
-from gi.repository import Gio, GLib, Gtk  # noqa: E402
+from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
-from . import omnibox, pwtest, store  # noqa: E402
+from . import omnibox, pintest, pwtest, store  # noqa: E402
 from .shield import Shield  # noqa: E402
 from .window import Window  # noqa: E402
 
@@ -36,6 +37,7 @@ class CruxxApp(Gtk.Application):
         self.opts = None
         self.exit_code = 0
         self._acted = False
+        self._shot_done = False
         GLib.set_application_name("cruxx browser")
         # GTK3 sets the Wayland app_id from the program name.
         GLib.set_prgname(WM_CLASS if unique else TEST_WM_CLASS)
@@ -69,7 +71,12 @@ class CruxxApp(Gtk.Application):
     def _first_launch(self, opts):
         self.opts = opts
         self.pw_port = 0
-        if opts.test_action in pwtest.ACTIONS:
+        if opts.test_action in pintest.ACTIONS:
+            # The pin tests use pages of a local server. They never use the network.
+            self.pw_server, self.pw_port = pwtest.start_server()
+            opts.test_url = "http://127.0.0.1:%d/start.html" % self.pw_port
+            opts.test_vault = "memory"
+        elif opts.test_action in pwtest.ACTIONS:
             # The password tests use a local page and the memory vault.
             self.pw_server, self.pw_port = pwtest.start_server()
             opts.test_url = "http://127.0.0.1:%d/login.html" % self.pw_port
@@ -77,6 +84,10 @@ class CruxxApp(Gtk.Application):
         elif opts.test_action and not opts.test_url:
             # A test action runs after a page load. Use a blank page.
             opts.test_url = "about:blank"
+        if opts.test_shot and not opts.test_url and not opts.test_action:
+            # A shot alone: load a blank page, draw it, then exit.
+            opts.test_url = "about:blank"
+            opts.test_exit_after_load = True
         test_run = bool(opts.test_url or opts.test_action)
         self.store = store.Store(read_only=test_run)
         self.shield = Shield(store.cache_dir())
@@ -149,6 +160,8 @@ class CruxxApp(Gtk.Application):
         hold = max(1, min(self.opts.test_hold, 20))
         if action in pwtest.ACTIONS:
             return pwtest.Driver(self, action, self.pw_port).start()
+        if action in pintest.ACTIONS:
+            return pintest.Driver(self, action, self.pw_port).start()
         if action == "wall":
             if win.store.settings["wall"]["kind"] == "off":
                 win.set_option("wall", dict(win.store.settings["wall"], kind="omarchy"))
@@ -174,7 +187,43 @@ class CruxxApp(Gtk.Application):
             self.window.open_tab(private=True)
         self.window.present()
 
+    def _write_shot(self, path):
+        """Test aid: draw the main window into a PNG file with mode 0600."""
+        import io
+        import os
+
+        import cairo
+        win = self.window
+        try:
+            # A window on a hidden workspace gets no frame ticks. The layout
+            # may be late. Run it by hand.
+            alloc = win.get_allocation()
+            if alloc.width < 2 or alloc.height < 2:
+                width, height = win.get_size()
+                alloc = Gdk.Rectangle()
+                alloc.width, alloc.height = width, height
+            win.size_allocate(alloc)
+            surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, max(1, alloc.width),
+                                         max(1, alloc.height))
+            win.draw(cairo.Context(surface))
+            data = io.BytesIO()
+            surface.write_to_png(data)
+            path = os.path.abspath(path)
+            if not os.path.isdir(os.path.dirname(path)):
+                raise OSError("no such directory")
+            # O_NOFOLLOW: never write through a link at the file name.
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "wb") as handle:
+                os.fchmod(handle.fileno(), 0o600)
+                handle.write(data.getvalue())
+        except (OSError, ValueError, cairo.Error) as exc:
+            log.error("shot failed: %s", exc)
+
     def _exit(self, code):
+        if self.opts is not None and self.opts.test_shot and self.window is not None \
+                and not self._shot_done:
+            self._shot_done = True
+            self._write_shot(self.opts.test_shot)
         if not self.exit_code:
             self.exit_code = code
         self.quit()

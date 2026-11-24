@@ -11,7 +11,7 @@ gi.require_version("Gdk", "3.0")
 gi.require_version("WebKit2", "4.1")
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango, WebKit2  # noqa: E402
 
-from . import (cleanlink, floatvideo, memory, motion, omnibox, reorder,  # noqa: E402
+from . import (cleanlink, floatvideo, memory, motion, omnibox, pins, reorder,  # noqa: E402
                security, shortcuts, sleep, spaces, store, theme)
 from . import passwords as passwords_mod  # noqa: E402
 from .addressbar import (FIELD_HEIGHT, FIELD_WIDTH, LIFT, AddressPrompt,  # noqa: E402
@@ -317,6 +317,16 @@ class Window(Gtk.ApplicationWindow):
     def all_tabs(self):
         return [tab for space in self.spaces for tab in space.tabs]
 
+    def shown_tabs(self):
+        """Return the tabs that the strip shows for this space.
+
+        With the setting "pins_everywhere", the pins of the first space show
+        first in every other space. They are the same Tab objects.
+        """
+        if self.space_index == 0 or not self.store.settings["pins_everywhere"]:
+            return self.tabs
+        return [t for t in self.spaces[0].tabs if t.pinned] + self.tabs
+
     def visible_tabs(self):
         """Return the tabs that show now. A split pair gives two tabs."""
         return spaces.visible_tabs(self.space)
@@ -518,6 +528,11 @@ class Window(Gtk.ApplicationWindow):
                 self.refresh()
                 self.schedule_save()
         elif key == "keep_awake_enabled":
+            self.refresh()
+        elif key == "pins_everywhere":
+            if not value and self.active is not None and self.active not in self.tabs:
+                # A pin of the first space was active here. It goes from this space.
+                self.select_tab(self.tabs[0] if self.tabs else self.open_tab())
             self.refresh()
         elif key == "wall":
             self.apply_wall()
@@ -963,7 +978,8 @@ class Window(Gtk.ApplicationWindow):
             if not space.tabs:
                 self.open_tab()
             else:
-                self.select_tab(space.active if space.active in space.tabs else space.tabs[0])
+                self.select_tab(space.active if space.active in self.shown_tabs()
+                                else space.tabs[0])
         finally:
             self._no_anim = False
         self._animate = False
@@ -1040,6 +1056,7 @@ class Window(Gtk.ApplicationWindow):
             self._destroy_view(tab)
         was_current = index == self.space_index
         self.space_index = spaces.remove_space(self.spaces, index, self.space_index)
+        self._fix_active()
         if was_current:
             now = self.space
             if now.tabs:
@@ -1048,6 +1065,17 @@ class Window(Gtk.ApplicationWindow):
                 self.open_tab()
         self.refresh()
         self.schedule_save()
+
+    def _fix_active(self):
+        """Drop an active pin that no space shows any more (its space went)."""
+        everywhere = self.store.settings["pins_everywhere"]
+        for index, space in enumerate(self.spaces):
+            tab = space.active
+            if tab is None or tab in space.tabs:
+                continue
+            if index > 0 and everywhere and tab.pinned and tab in self.spaces[0].tabs:
+                continue
+            space.active = space.tabs[0] if space.tabs else None
 
     def space_menu(self, index, event, widget):
         menu = Gtk.Menu()
@@ -1395,7 +1423,7 @@ class Window(Gtk.ApplicationWindow):
 
     def _sync_strip(self):
         animate, self._animate = self._animate, False
-        self.strip.sync(self.tabs, self.active, animate)
+        self.strip.sync(self.shown_tabs(), self.active, animate)
         self.strip.spacebar.sync(self.spaces, self.space_index)
         self._set_title()
 
@@ -1440,7 +1468,7 @@ class Window(Gtk.ApplicationWindow):
             self.active.load(url, clean=clean)
 
     def select_tab(self, tab):
-        if tab not in self.tabs:
+        if tab not in self.shown_tabs():
             return
         self.close_find()
         self.close_peek(refocus=False)
@@ -1449,9 +1477,13 @@ class Window(Gtk.ApplicationWindow):
         now = time.monotonic()
         if self.active is not None:
             self.active.last_active = now
+            if self.active is not tab:
+                self.space.previous = self.active
         tab.last_active = now
         self.active = tab
-        if not tab.private:
+        # A pin of the first space can be active in another space. It has no
+        # place in the list of this space.
+        if not tab.private and tab in self.tabs:
             self.space.last_normal = self.tabs.index(tab)
         self._show(tab)
         self._sync_bars()
@@ -1462,7 +1494,11 @@ class Window(Gtk.ApplicationWindow):
             tab.view.grab_focus()
 
     def close_tab(self, tab):
-        if tab not in self.tabs:
+        if tab not in self.shown_tabs():
+            return
+        if tab.pinned:
+            # Close does not remove a pin. It puts the pin down.
+            self.put_down(tab)
             return
         index = self.tabs.index(tab)
         if not tab.private and tab.url:
@@ -1491,30 +1527,120 @@ class Window(Gtk.ApplicationWindow):
             item = self.closed.pop()
             self.open_tab(item["url"], title=item["title"], pinned=item["pinned"])
 
-    def duplicate(self):
-        if self.active and self.active.url:
-            self.open_tab(self.active.url, private=self.active.private)
+    def duplicate(self, tab=None):
+        tab = tab or self.active
+        if tab and tab.url:
+            self.open_tab(tab.url, private=tab.private)
 
     def toggle_pin(self):
         if self.active:
-            split = self.split_of(self.active)
-            if split is not None:
-                # Pinned tabs cannot be in a pair.
-                self._drop_split(split)
-                self._show(self.active)
-            self.active.pinned = not self.active.pinned
-            self._sort_tabs()
-            self.refresh()
-            self.schedule_save()
+            if self.active.pinned:
+                self.unpin_tab(self.active)
+            else:
+                self.pin_tab(self.active)
+
+    def pin_tab(self, tab):
+        """Pin TAB at its page. A private tab cannot be a pin."""
+        if tab.pinned or tab.private or tab not in self.tabs:
+            return
+        split = self.split_of(tab)
+        if split is not None:
+            # Pinned tabs cannot be in a pair.
+            self._drop_split(split)
+            self._show(self.active)
+        tab.pinned = True
+        self._sort_tabs()
+        self.refresh()
+        self.schedule_save()
+
+    def unpin_tab(self, tab):
+        """Make the pin TAB a loose tab. This clears its home and its name."""
+        if not tab.pinned or tab not in self.tabs:
+            return
+        tab.pinned = False
+        self._sort_tabs()
+        self.refresh()
+        self.schedule_save()
+
+    def put_down(self, tab):
+        """Close a pin: let go of its page. The pin stays in its place.
+
+        The pin goes back to its home page if the setting says so. If the pin
+        was active, the window selects the tab that was active before it.
+        """
+        shown = self.shown_tabs()
+        if not tab.pinned or tab not in shown:
+            return
+        if tab is self.active:
+            chosen = pins.put_down_next(shown, tab, self.space.previous)
+            if chosen is None:
+                self.open_tab()
+            else:
+                self.select_tab(chosen)
+        view = tab.view
+        if self.store.settings["pins_go_home"] and tab.home:
+            tab.stored_url = tab.home
+            tab.stored_title = ""
+        elif view is not None:
+            tab.stored_url = view.get_uri() or tab.stored_url
+            if view.get_title():
+                tab.stored_title = view.get_title()
+        if view is not None:
+            self.clear_permission_bars(tab)
+            self._destroy_view(tab)
+            tab.manager = None
+            tab.reader = False
+        log.debug("pin put down")
+        self.tab_changed(tab)
+        self.refresh()
+        self.schedule_save()
+
+    def pin_go_home(self, tab):
+        """Send the pin TAB back to its home page. Return True if it moved."""
+        if not tab.pinned or not tab.wandered:
+            return False
+        if tab.view is None:
+            tab.stored_url = tab.home
+            tab.stored_title = ""
+            tab.ensure_view()
+        else:
+            tab.load(tab.home)
+        self.tab_changed(tab)
+        return True
+
+    def pin_ctrl_click(self, tab):
+        """Ctrl+click on a pin.
+
+        A wandered pin gives its page to a new loose tab, with its history.
+        The pin goes back to its home, asleep. A pin at home opens its home
+        in a new loose tab.
+        """
+        if not tab.pinned or tab not in self.tabs:
+            return None
+        if not tab.wandered:
+            return self.open_tab(tab.home or tab.url, clean=False)
+        pin = Tab(self, tab.home, "", True)
+        pin.pin_title = tab.pin_title
+        index = self.tabs.index(tab)
+        # The old tab keeps its WebView. It becomes loose and stays where it is.
+        tab.pinned = False
+        self.tabs.insert(index, pin)
+        self._animate = not self._no_anim
+        self._sort_tabs()
+        self.refresh()
+        self.schedule_save()
+        return tab
 
     def cycle(self, delta):
-        if self.active and self.tabs:
-            self.select_tab(self.tabs[(self.tabs.index(self.active) + delta) % len(self.tabs)])
+        shown = self.shown_tabs()
+        if self.active in shown:
+            self.select_tab(shown[(shown.index(self.active) + delta) % len(shown)])
 
     def jump(self, number):
-        if not self.tabs:
+        shown = self.shown_tabs()
+        if not shown:
             return
-        self.select_tab(self.tabs[-1] if number == 9 else self.tabs[min(number - 1, len(self.tabs) - 1)])
+        self.select_tab(shown[-1] if number == 9 else shown[min(number - 1, len(shown) - 1)])
 
     # tab callbacks
     def tab_changed(self, tab):
@@ -1952,7 +2078,8 @@ class Window(Gtk.ApplicationWindow):
             rows.append({
                 "name": space.name, "icon": space.icon, "active": active,
                 "tabs": [{"url": t.url, "title": t.page_title, "pinned": t.pinned,
-                          "custom_title": t.custom_title} for t in normal],
+                          "custom_title": t.custom_title, "home": t.home,
+                          "pin_title": t.pin_title} for t in normal],
                 # A pair with a private tab is not saved.
                 "splits": spaces.split_rows(normal, space.splits)})
         now = rows[self.space_index]
@@ -1982,6 +2109,8 @@ class Window(Gtk.ApplicationWindow):
             for row in rows:
                 tab = Tab(self, row["url"], row["title"], row["pinned"])
                 tab.custom_title = row["custom_title"]
+                tab.home = row["home"]
+                tab.pin_title = row["pin_title"]
                 space.tabs.append(tab)
             space.tabs.sort(key=lambda t: not t.pinned)
             if space.tabs:
@@ -2178,7 +2307,11 @@ class Window(Gtk.ApplicationWindow):
 
     def set_custom_title(self, tab, text):
         """Set the title the user typed. An empty text resets it."""
-        tab.custom_title = " ".join(text.split())[:200]
+        if tab.pinned:
+            # A pin has its own name. A page title does not change it.
+            tab.pin_title = pins.clean_pin_title(text)
+        else:
+            tab.custom_title = " ".join(text.split())[:200]
         self.tab_changed(tab)
         if tab is self.active and tab.view is not None:
             tab.view.grab_focus()
@@ -2190,9 +2323,27 @@ class Window(Gtk.ApplicationWindow):
 
     def tab_menu(self, tab, event):
         menu = Gtk.Menu()
-        rename = Gtk.MenuItem(label="Rename tab")
+        if tab.pinned and tab.wandered:
+            home = Gtk.MenuItem(label="Go to pinned page")
+            home.connect("activate", lambda *_: self.pin_go_home(tab))
+            menu.append(home)
+        rename = Gtk.MenuItem(label="Rename pin" if tab.pinned else "Rename tab")
         rename.connect("activate", lambda *_: self.rename_tab(tab))
         menu.append(rename)
+        if tab.pinned:
+            unpin = Gtk.MenuItem(label="Unpin")
+            unpin.connect("activate", lambda *_: self.unpin_tab(tab))
+            menu.append(unpin)
+        else:
+            pin = Gtk.MenuItem(label="Pin tab")
+            # A private tab cannot be pinned.
+            pin.set_sensitive(not tab.private and tab in self.tabs)
+            pin.connect("activate", lambda *_: self.pin_tab(tab))
+            menu.append(pin)
+        again = Gtk.MenuItem(label="Duplicate")
+        again.set_sensitive(bool(tab.url))
+        again.connect("activate", lambda *_: self.duplicate(tab))
+        menu.append(again)
         if self.split_on() and self.split_of(tab) is not None:
             separate = Gtk.MenuItem(label="Separate split tabs")
             separate.connect("activate", lambda *_: self.unsplit_active())
@@ -2222,7 +2373,8 @@ class Window(Gtk.ApplicationWindow):
         tab = self.dragging
         if tab is None or tab not in self.tabs:
             return
-        if target is tab:
+        if target is tab or (pin and tab.private):
+            # A private tab cannot be a pin.
             return
         split = self.split_of(tab)
         if pin and split is not None:

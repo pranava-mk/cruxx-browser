@@ -228,10 +228,18 @@ class PinTile(Gtk.EventBox):
         self.update(False)
 
     def _on_press(self, _w, event):
+        ctrl = bool(event.state & Gdk.ModifierType.CONTROL_MASK)
         if event.button == 1 and event.type == Gdk.EventType.DOUBLE_BUTTON_PRESS:
-            self.start_rename()
+            if ctrl:
+                return True
+            # A pin that wandered goes home. A pin at home gets a new name.
+            if not self.win.pin_go_home(self.tab):
+                self.start_rename()
         elif event.button == 1 and event.type == Gdk.EventType.BUTTON_PRESS:
-            self.win.select_tab(self.tab)
+            if ctrl:
+                self.win.pin_ctrl_click(self.tab)
+            else:
+                self.win.select_tab(self.tab)
         elif event.button == 2:
             self.win.close_tab(self.tab)
         elif event.button == 3:
@@ -265,10 +273,12 @@ class PinTile(Gtk.EventBox):
 
     def update(self, live):
         tab = self.tab
-        state = (tab.title, tab.favicon, tab.url, live, tab.private, tab.floating)
+        state = (tab.title, tab.favicon, tab.url, live, tab.private, tab.floating,
+                 tab.asleep)
         if state == self._shown:
             return
         self._shown = state
+        self.mark.set_dim(tab.asleep)
         self.mark.set_content(tab.favicon, letter_for(tab.url, tab.title))
         context = self.get_style_context()
         (context.add_class if live else context.remove_class)("live")

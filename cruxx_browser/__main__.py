@@ -23,7 +23,11 @@ def build_parser():
     parser.add_argument("--test-sleep", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--test-action", choices=("wall", "peek", "peek-adopt", "float",
                                                   "float-back", "settings", "pwsave",
-                                                  "pwfill"), help=argparse.SUPPRESS)
+                                                  "pwfill", "pin-putdown", "pin-home",
+                                                  "pin-everywhere"),
+                        help=argparse.SUPPRESS)
+    # Write a PNG of the main window just before a test run ends.
+    parser.add_argument("--test-shot", metavar="FILE", help=argparse.SUPPRESS)
     parser.add_argument("--test-vault", choices=("memory",), help=argparse.SUPPRESS)
     parser.add_argument("--test-hold", type=int, default=6, help=argparse.SUPPRESS)
     parser.add_argument("--test-exit-after-load", action="store_true",
@@ -51,7 +55,7 @@ def main(argv=None):
         format="%(levelname)s %(name)s: %(message)s")
     from .app import CruxxApp
     # A test run never joins a running instance.
-    app = CruxxApp(parse_args, unique=not (opts.test_url or opts.test_action))
+    app = CruxxApp(parse_args, unique=not (opts.test_url or opts.test_action or opts.test_shot))
     status = app.run(["cruxx-browser"] + argv)
     return app.exit_code or status
 

@@ -10,7 +10,7 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("WebKit2", "4.1")
 from gi.repository import Gdk, Gio, GLib, WebKit2  # noqa: E402
 
-from . import cleanlink, security, store  # noqa: E402
+from . import cleanlink, pins, security, store  # noqa: E402
 
 log = logging.getLogger(__name__)
 WORLD = "cruxx"
@@ -46,8 +46,12 @@ class Tab:
         self.floating = False
         self.stored_url = url
         self.stored_title = title
-        self.pinned = pinned
         self.private = private
+        # A pin keeps the address it was pinned at, and a name of its own.
+        # Set them before the flag: the setter of "pinned" fills them.
+        self.home = url if pinned and not private else ""
+        self.pin_title = ""
+        self._pinned = bool(pinned) and not private
         self.view = None
         self.favicon = None
         self.blocked_popups = 0
@@ -61,6 +65,35 @@ class Tab:
         self._last_popup = None
 
     # state
+    @property
+    def pinned(self):
+        return self._pinned
+
+    @pinned.setter
+    def pinned(self, value):
+        """Pin or unpin. A private tab cannot be a pin. Unpin clears home and name."""
+        value = bool(value) and not self.private
+        if value == self._pinned:
+            return
+        self._pinned = value
+        if value:
+            self.home = self.url
+            blank = self.url in ("", "about:blank")
+            self.pin_title = "" if blank else (self.custom_title or self.page_title)
+        else:
+            self.home = ""
+            self.pin_title = ""
+
+    @property
+    def asleep(self):
+        """True while the tab has no WebView."""
+        return self.view is None
+
+    @property
+    def wandered(self):
+        """True if this pin shows another page than its home."""
+        return self._pinned and pins.wandered(self.home, self.url)
+
     @property
     def url(self):
         if self.view is not None:
@@ -78,6 +111,8 @@ class Tab:
 
     @property
     def title(self):
+        if self._pinned and self.pin_title:
+            return self.pin_title
         return self.custom_title or self.page_title
 
     @property

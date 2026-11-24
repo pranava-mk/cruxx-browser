@@ -126,6 +126,10 @@ class SettingsWindow(Gtk.Window):
             lambda v: self.win.set_option("sleep_after_min", int(v))),
             "A tab that you did not use frees its web process."))
         self._bool(page, "sleep_pinned", "Let pinned tabs sleep")
+        self._bool(page, "pins_go_home", "Pins go back to their page when closed",
+                   "Closing a pin puts it down. It wakes on the page it was pinned at.")
+        self._bool(page, "pins_everywhere", "Show pins in every space",
+                   "The pins of the first space show in all spaces.")
         self._bool(page, "keep_awake_enabled", "Offer keep-awake for sites",
                    "Shows Keep This Site Awake in the menu and the site card.")
         self._bool(page, "split_enabled", "Split View",

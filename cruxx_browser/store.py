@@ -11,7 +11,7 @@ import tempfile
 import time
 import urllib.parse
 
-from . import security, sleep, spaces, wall
+from . import pins, security, sleep, spaces, wall
 
 log = logging.getLogger(__name__)
 
@@ -31,6 +31,8 @@ DEFAULT_SETTINGS = {
     "keep_awake_hosts": [],
     "split_enabled": False,
     "reduce_motion": False,
+    "pins_go_home": True,
+    "pins_everywhere": False,
     "restore_session": True,
     "zoom_by_host": {},
     "wall": dict(wall.DEFAULT_WALL),
@@ -44,7 +46,7 @@ SLEEP_CHOICES = (0, 15, 30, 60, 120)
 PEEK_MODIFIERS = ("alt", "shift", "off")
 BOOL_OPTIONS = ("shield_enabled", "restore_session", "sleep_pinned",
                 "keep_awake_enabled", "split_enabled", "passwords_enabled",
-                "reduce_motion")
+                "reduce_motion", "pins_go_home", "pins_everywhere")
 NEVER_MAX = 500
 ZOOM_MIN = 0.3
 ZOOM_MAX = 5.0
@@ -231,7 +233,8 @@ def _clean_list(items, shape, allow_empty_url=False):
 
 _HISTORY_SHAPE = {"url": str, "title": str, "visits": int, "last": (int, float)}
 _BOOKMARK_SHAPE = {"url": str, "title": str}
-_TAB_SHAPE = {"url": str, "title": str, "pinned": bool, "custom_title": str}
+_TAB_SHAPE = {"url": str, "title": str, "pinned": bool, "custom_title": str,
+              "home": str, "pin_title": str}
 
 
 class Store:
@@ -271,7 +274,8 @@ class Store:
             out["shield_paused_hosts"] = [h for h in hosts if isinstance(h, str)]
         out["password_never"] = clean_never(raw.get("password_never"))
         for key in ("sleep_pinned", "keep_awake_enabled", "split_enabled",
-                    "restore_session", "passwords_enabled", "reduce_motion"):
+                    "restore_session", "passwords_enabled", "reduce_motion",
+                    "pins_go_home", "pins_everywhere"):
             if isinstance(raw.get(key), bool):
                 out[key] = raw[key]
         out["wall"] = wall.clean_wall(raw.get("wall"))
@@ -479,9 +483,10 @@ class Store:
 
         def clean_tabs(rows):
             if isinstance(rows, list):
-                # Older sessions have no custom title.
-                rows = [dict(r, custom_title=r["custom_title"][:200]
-                             if isinstance(r.get("custom_title"), str) else "")
+                # Older sessions have no custom title. Version 2 has no pin home.
+                rows = [pins.clean_pin_row(dict(
+                            r, custom_title=r["custom_title"][:200]
+                            if isinstance(r.get("custom_title"), str) else ""))
                         for r in rows if isinstance(r, dict)]
             return _clean_list(rows, _TAB_SHAPE, allow_empty_url=True)
 
