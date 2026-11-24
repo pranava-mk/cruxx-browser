@@ -254,6 +254,9 @@ paned.cruxx-split > separator {{ background-color: {hairline}; min-width: 5px; m
 .cruxx-peek {{ box-shadow: 0 18px 60px alpha(black, 0.45); }}
 .cruxx-peek-head {{ padding: 4px 8px 4px 14px; border-bottom: 1px solid {hairline}; }}
 .cruxx-pin.floating {{ box-shadow: inset 0 0 0 1px {accent}; }}
+.cruxx-num {{ font-size: 10px; color: {accent}; min-width: 10px; }}
+.cruxx-row.dim {{ opacity: 0.45; }}
+.cruxx-row.dim.hover {{ opacity: 0.85; }}
 .cruxx-float-mark {{ font-size: 10px; color: {accent}; }}
 .cruxx-card.refused {{ border-color: alpha({red}, 0.35); }}
 .cruxx-field {{ padding: 14px 22px; }}

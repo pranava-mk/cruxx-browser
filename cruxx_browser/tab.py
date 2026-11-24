@@ -150,6 +150,7 @@ class Tab:
         manager.connect("script-message-received::cruxxForms", self._on_forms_message)
         settings = WebKit2.Settings()
         security.apply_settings(settings, win.opts.dev, log)
+        security.set_media_click(settings, win.store.settings["media_click"])
         view = WebKit2.WebView(
             web_context=win.context_for(self),
             user_content_manager=manager,
@@ -333,7 +334,8 @@ class Tab:
         uri = action.get_request().get_uri()
         if security.scheme_decision(uri, True) == "allow":
             self._last_popup = now
-            self.win.open_tab(uri, private=self.private, clean=True)
+            self.win.open_tab(uri, private=self.private, clean=True,
+                              opener=self, link="front")
         return None
 
     def _on_target(self, _view, hit, _modifiers):
@@ -386,7 +388,8 @@ class Tab:
             if security.scheme_decision(link, True) == "allow":
                 action = Gio.SimpleAction.new("open-in-new-tab", None)
                 action.connect("activate", lambda *_a: self.win.open_tab(
-                    link, private=self.private, background=True, clean=True))
+                    link, private=self.private, background=True, clean=True,
+                    opener=self, link="behind"))
                 self._actions = [action]
                 menu.append(WebKit2.ContextMenuItem.new_from_gaction(
                     action, "Open link in new tab", None))

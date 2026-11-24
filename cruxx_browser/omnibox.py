@@ -13,6 +13,9 @@ ENGINES = {
     "brave": "https://search.brave.com/search?q={q}",
     "startpage": "https://www.startpage.com/do/search?q={q}",
     "kagi": "https://kagi.com/search?q={q}",
+    "bing": "https://www.bing.com/search?q={q}",
+    "ecosia": "https://www.ecosia.org/search?q={q}",
+    "qwant": "https://www.qwant.com/?q={q}",
 }
 DEFAULT_ENGINE = "duckduckgo"
 
@@ -25,9 +28,16 @@ _HOST = re.compile(
 )
 
 
-def search_url(text, engine=DEFAULT_ENGINE):
-    """Return the search URL for TEXT."""
-    template = ENGINES.get(engine, ENGINES[DEFAULT_ENGINE])
+def search_url(text, engine=DEFAULT_ENGINE, custom=""):
+    """Return the search URL for TEXT.
+
+    ENGINE "custom" uses the template CUSTOM (with a {q} mark). Without a
+    template it falls back to the default engine.
+    """
+    if engine == "custom" and custom:
+        template = custom
+    else:
+        template = ENGINES.get(engine, ENGINES[DEFAULT_ENGINE])
     return template.replace("{q}", urllib.parse.quote_plus(text))
 
 
@@ -52,11 +62,11 @@ def address_url(text):
     return None
 
 
-def classify(text, engine=DEFAULT_ENGINE):
+def classify(text, engine=DEFAULT_ENGINE, custom=""):
     """Return a URL for typed TEXT. Return None for empty input."""
     if text is None or not text.strip():
         return None
-    return address_url(text) or search_url(text.strip(), engine)
+    return address_url(text) or search_url(text.strip(), engine, custom)
 
 
 def _host_of(url):
@@ -98,12 +108,28 @@ ENGINE_NAMES = {
     "brave": "Brave Search",
     "startpage": "Startpage",
     "kagi": "Kagi",
+    "bing": "Bing",
+    "ecosia": "Ecosia",
+    "qwant": "Qwant",
+    "custom": "Your own address",
 }
 
 
 def engine_label(engine):
     """Return the display name of ENGINE."""
     return ENGINE_NAMES.get(engine, ENGINE_NAMES[DEFAULT_ENGINE])
+
+
+def engine_of(settings, shift=False):
+    """Return (engine, custom template) from the SETTINGS dict.
+
+    With SHIFT true, return the engine of Shift+Enter. It is the main engine if
+    the setting "search_shift" is "off".
+    """
+    engine = settings.get("engine", DEFAULT_ENGINE)
+    if shift and settings.get("search_shift", "off") != "off":
+        engine = settings["search_shift"]
+    return engine, settings.get("search_custom", "")
 
 
 def editable(url):
@@ -129,7 +155,7 @@ def editable(url):
     return url
 
 
-def suggestions(text, history, bookmarks, engine=DEFAULT_ENGINE, limit=8):
+def suggestions(text, history, bookmarks, engine=DEFAULT_ENGINE, limit=8, custom=""):
     """Return the suggestion rows for typed TEXT.
 
     A row is a dict with kind, url, title and label. Kinds: "search",
@@ -141,7 +167,7 @@ def suggestions(text, history, bookmarks, engine=DEFAULT_ENGINE, limit=8):
         return []
     target = address_url(text)
     if target is None:
-        first = {"kind": "search", "url": search_url(text, engine), "title": "",
+        first = {"kind": "search", "url": search_url(text, engine, custom), "title": "",
                  "label": "Search %s for \u201c%s\u201d" % (engine_label(engine), text)}
     else:
         first = {"kind": "go", "url": target, "title": "", "label": text}

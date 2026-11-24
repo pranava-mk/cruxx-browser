@@ -207,8 +207,9 @@ class AddressPrompt(Prompt):
 
     def offers(self, text):
         win = self.win
+        engine, custom = omnibox.engine_of(win.store.settings)
         rows = omnibox.suggestions(text, win.store.history, win.store.bookmarks,
-                                   win.store.settings["engine"], MAX_ROWS)
+                                   engine, MAX_ROWS, custom)
         # Rows come from bookmarks and history only. No remote suggestions.
         rows = commands.mix(text, rows, self._available, MAX_ROWS)
         for row in rows:
@@ -220,6 +221,21 @@ class AddressPrompt(Prompt):
             row["letter"] = letter_for(row["url"], row["title"])
             row["icon"] = win.icon_for(row["url"])
         return rows
+
+    def activate_picked(self):
+        """Enter takes the picked row. Shift+Enter searches with the second engine."""
+        settings = self.win.store.settings
+        shifted = False
+        if settings["search_shift"] != "off" and self.rows:
+            _ok, state = Gtk.get_current_event_state()
+            shifted = bool(_ok and state & Gdk.ModifierType.SHIFT_MASK)
+        offer = self.rows[min(self.picked, len(self.rows) - 1)].offer if self.rows else None
+        if shifted and offer is not None and offer["kind"] == "search":
+            text = self.entry.get_text().strip()
+            url = omnibox.search_url(text, *omnibox.engine_of(settings, shift=True))
+            self.take(dict(offer, url=url))
+            return
+        super().activate_picked()
 
     def _available(self, command):
         """Return False for a command that needs a page when no page is open."""

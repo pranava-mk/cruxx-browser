@@ -27,6 +27,14 @@ DEPRECATED_NOOP = ("enable-hyperlink-auditing",)
 MAX_NAME_BYTES = 200
 
 
+def set_media_click(settings, on):
+    """Make videos wait for a click (ON true) or start by themselves."""
+    try:
+        settings.set_property("media-playback-requires-user-gesture", bool(on))
+    except TypeError:
+        pass
+
+
 def settings_for(dev):
     """Return the settings table for the DEV flag."""
     table = dict(WEBKIT_SETTINGS)

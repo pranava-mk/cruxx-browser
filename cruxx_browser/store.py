@@ -7,12 +7,14 @@ This module does not import Gtk or WebKit.
 import json
 import logging
 import os
+import re
 import shutil
 import tempfile
 import time
 import urllib.parse
 
-from . import glass, importer, pins, security, sleep, spaces, theme, wall, webmail
+from . import (glass, importer, pins, security, sleep, spaces, tabplace, theme, wall,
+               webmail)
 
 log = logging.getLogger(__name__)
 
@@ -58,9 +60,31 @@ DEFAULT_SETTINGS = {
     "window_glass": False,
     "window_glass_clear": 0.5,
     "window_glass_grain": 0.2,
+    "downloads_dir": "",
+    "downloads_ask": False,
+    "tabs_new_place": "next",
+    "tabs_front_beside": False,
+    "tabs_new_after_last": False,
+    "tabs_close_goes_back": False,
+    "tabs_lazy": False,
+    "tabs_undo_reopens": False,
+    "tabs_sleep_dim": False,
+    "tabs_shortcuts": False,
+    "tabs_address": True,
+    "tabs_click_address_only": False,
+    "search_shift": "off",
+    "search_custom": "",
+    "media_click": False,
+    "fullscreen_escape_twice": False,
+    "autocorrect": False,
+    "passwords_fill": True,
+    "reader_follows": False,
+    "links_little_tabs": False,
+    "page_zoom": 1.0,
 }
 # Search engines that the omnibox knows. A test keeps this in step.
-ENGINES = ("duckduckgo", "google", "brave", "startpage", "kagi")
+ENGINES = ("duckduckgo", "google", "brave", "startpage", "kagi", "bing", "ecosia",
+           "qwant", "custom")
 SLEEP_CHOICES = (0, 15, 30, 60, 120)
 PEEK_MODIFIERS = ("alt", "shift", "off")
 GLYPHS = ("icon", "letters")
@@ -70,10 +94,18 @@ BOOL_OPTIONS = ("shield_enabled", "restore_session", "sleep_pinned",
                 "space_buttons", "quit_confirm", "pages_dusk", "sidebar_slides",
                 "fold_loading_line", "tabs_compact", "sidebar_roomy",
                 "tabs_high_contrast", "tabs_pin_counts", "tabs_give", "motion_light",
-                "scrollbars_fade", "window_glass")
+                "scrollbars_fade", "window_glass", "downloads_ask", "tabs_front_beside",
+                "tabs_new_after_last", "tabs_close_goes_back", "tabs_lazy",
+                "tabs_undo_reopens", "tabs_sleep_dim", "tabs_shortcuts", "tabs_address",
+                "tabs_click_address_only", "media_click", "fullscreen_escape_twice",
+                "autocorrect", "passwords_fill", "reader_follows", "links_little_tabs")
 # Choice settings: key -> allowed values.
 CHOICES = {"look": theme.LOOKS, "glyph": GLYPHS, "mail_webmail": webmail.PROVIDERS,
-           "peek_modifier": PEEK_MODIFIERS, "engine": ENGINES}
+           "peek_modifier": PEEK_MODIFIERS, "engine": ENGINES,
+           "tabs_new_place": tabplace.PLACES, "search_shift": ("off",) + ENGINES}
+ZOOM_CHOICES = (0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0)
+PATH_MAX = 4096
+CUSTOM_MAX = 500
 UNIT_OPTIONS = {"window_glass_clear": 0.5, "window_glass_grain": 0.2}
 NEVER_MAX = 500
 ZOOM_MIN = 0.3
@@ -100,8 +132,48 @@ def clean_never(value):
     return out[:NEVER_MAX]
 
 
+def clean_dir(value):
+    """Return VALUE as a download folder: "" or an absolute path. None if bad."""
+    if not isinstance(value, str) or len(value) > PATH_MAX or "\0" in value:
+        return None
+    if value and not os.path.isabs(value):
+        return None
+    return os.path.normpath(value) if value else ""
+
+
+def clean_custom(value):
+    """Return VALUE as a custom search template, or None if bad.
+
+    The template needs one {q} or %s mark and must be an http or https address.
+    An empty text is good: it means no custom engine.
+    """
+    if not isinstance(value, str) or len(value) > CUSTOM_MAX:
+        return None
+    text = value.strip()
+    if not text:
+        return ""
+    text = text.replace("%s", "{q}")
+    if (text.count("{q}") != 1 or not re.match(r"^https?://[^\s{}]+$", text.replace("{q}", "x"))
+            or any(c.isspace() or ord(c) < 32 for c in text)):
+        return None
+    return text
+
+
 def check_option(key, value):
     """Return the clean VALUE for the setting KEY. Raise ValueError if bad."""
+    if key == "downloads_dir":
+        if clean_dir(value) is not None:
+            return clean_dir(value)
+        raise ValueError("bad value for setting %r" % (key,))
+    if key == "search_custom":
+        if clean_custom(value) is not None:
+            return clean_custom(value)
+        raise ValueError("bad value for setting %r" % (key,))
+    if key == "page_zoom":
+        if (isinstance(value, (int, float)) and not isinstance(value, bool)
+                and float(value) in ZOOM_CHOICES):
+            return float(value)
+        raise ValueError("bad value for setting %r" % (key,))
     if key in CHOICES:
         if isinstance(value, str) and value in CHOICES[key]:
             return value
@@ -354,6 +426,14 @@ class Store:
         if isinstance(hosts, list):
             out["shield_paused_hosts"] = [h for h in hosts if isinstance(h, str)]
         out["password_never"] = clean_never(raw.get("password_never"))
+        for key, clean in (("downloads_dir", clean_dir), ("search_custom", clean_custom)):
+            cleaned = clean(raw.get(key))
+            if cleaned is not None:
+                out[key] = cleaned
+        zoom = raw.get("page_zoom")
+        if (isinstance(zoom, (int, float)) and not isinstance(zoom, bool)
+                and float(zoom) in ZOOM_CHOICES):
+            out["page_zoom"] = float(zoom)
         for key in BOOL_OPTIONS:
             if isinstance(raw.get(key), bool):
                 out[key] = raw[key]

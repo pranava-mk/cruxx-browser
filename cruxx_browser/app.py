@@ -9,7 +9,7 @@ gi.require_version("Gdk", "3.0")
 gi.require_version("WebKit2", "4.1")
 from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
-from . import looktest, omnibox, pintest, pwtest, spacetest, store, tabtest  # noqa: E402
+from . import browsetest, looktest, omnibox, pintest, pwtest, spacetest, store, tabtest  # noqa: E402
 from .shield import Shield  # noqa: E402
 from .window import Window  # noqa: E402
 
@@ -68,8 +68,8 @@ class CruxxApp(Gtk.Application):
         return text.strip().lower().startswith("mailto:")
 
     def _urls(self, opts):
-        engine = self.store.settings["engine"]
-        urls = (omnibox.classify(text, engine) for text in opts.urls
+        engine, custom = omnibox.engine_of(self.store.settings)
+        urls = (omnibox.classify(text, engine, custom) for text in opts.urls
                 if not self._is_mail(text))
         return [u for u in urls if u]
 
@@ -84,7 +84,8 @@ class CruxxApp(Gtk.Application):
         self.pw_port = 0
         if opts.test_action in pintest.ACTIONS or opts.test_action in spacetest.ACTIONS \
                 or opts.test_action in tabtest.ACTIONS \
-                or opts.test_action in looktest.ACTIONS:
+                or opts.test_action in looktest.ACTIONS \
+                or opts.test_action in browsetest.ACTIONS:
             # The pin tests use pages of a local server. They never use the network.
             self.pw_server, self.pw_port = pwtest.start_server()
             opts.test_url = "http://127.0.0.1:%d/start.html" % self.pw_port
@@ -182,6 +183,8 @@ class CruxxApp(Gtk.Application):
             return tabtest.Driver(self, action, self.pw_port).start()
         if action in looktest.ACTIONS:
             return looktest.Driver(self, action, self.pw_port).start()
+        if action in browsetest.ACTIONS:
+            return browsetest.Driver(self, action, self.pw_port).start()
         if action == "wall":
             if win.store.settings["wall"]["kind"] == "off":
                 win.set_option("wall", dict(win.store.settings["wall"], kind="omarchy"))
@@ -196,7 +199,8 @@ class CruxxApp(Gtk.Application):
             page = {"settings": "Themes", "settings-find": "General",
                     "settings-appearance": "Appearance", "settings-general": "General", "settings-privacy": "Privacy",
                     "settings-spaces": "Spaces & Pins", "settings-keyboard": "Keyboard & Mouse",
-                    "settings-about": "About"}[action]
+                    "settings-about": "About", "settings-tabs": "Tabs",
+                    "settings-browsing": "Browsing"}[action]
             win.open_settings(page)
             if action == "settings-find":
                 win._settings_win.find_entry.set_text("sleep")
@@ -209,6 +213,8 @@ class CruxxApp(Gtk.Application):
 
     def _open_in_running(self, opts):
         for url in self._urls(opts):
+            if self.store.settings["links_little_tabs"] and self.window.go_to_page(url):
+                continue
             self.window.open_tab(url)
         self._open_mail(opts)
         if opts.private:

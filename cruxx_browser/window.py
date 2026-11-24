@@ -13,7 +13,7 @@ from gi.repository import Gdk, Gio, GLib, Gtk, Pango, WebKit2  # noqa: E402
 
 from . import (cleanlink, floatvideo, glass, memory, motion, omnibox, pins,  # noqa: E402
                power, reorder, security, shortcuts, sleep, spaces, store, tabmenu,
-               theme, webmail)
+               tabplace, theme, webmail)
 from .forms import confirm  # noqa: E402
 from . import passwords as passwords_mod  # noqa: E402
 from .addressbar import (FIELD_HEIGHT, FIELD_WIDTH, LIFT, AddressPrompt,  # noqa: E402
@@ -32,6 +32,7 @@ STATUS_FADE_S = 0.12
 PANEL_SLIDE_MS = 190
 ZOOM_STEP = 0.1
 TOAST_MS = 2200
+ESC_TWICE_S = 3.0
 HYPR_DELAY_MS = 300
 PEEK_SHARE = 0.8
 
@@ -276,6 +277,9 @@ class Window(Gtk.ApplicationWindow):
         self.side = "left"
         self.strip_visible = True
         self._fullscreen = False
+        self._undo_ok = False
+        self._esc_armed = 0.0
+        self._ctrl_held = False
         self._status_src = 0
         self._refresh_src = 0
         self._save_src = 0
@@ -312,10 +316,13 @@ class Window(Gtk.ApplicationWindow):
         self.space_ctxs = {}
         for ctx in (self.persistent_ctx, self.ephemeral_ctx):
             ctx.connect("download-started", self._on_download_started)
+        self.apply_spelling()
         self.swipe = SpaceSwipe(self)
         self._build()
         self.strip.attach_swipe(self.swipe)
         self.connect("key-press-event", self._on_key)
+        self.connect("key-release-event", self._on_key_release)
+        self.connect("focus-out-event", lambda *_: self.show_key_numbers(False) or False)
         self.connect("window-state-event", self._on_state)
         self.passwords = passwords_mod.Passwords(self)
         GLib.timeout_add_seconds(sleep.CHECK_SECONDS, self._sleep_timer)
@@ -591,7 +598,29 @@ class Window(Gtk.ApplicationWindow):
             self.strip.update_all(self.active)
         elif key == "fold_loading_line":
             self._sync_loadline()
+        elif key in ("tabs_sleep_dim", "tabs_address", "tabs_click_address_only"):
+            self.strip.update_all(self.active)
+        elif key == "tabs_shortcuts":
+            self.show_key_numbers(False)
+        elif key == "autocorrect":
+            self.apply_spelling()
+        elif key == "media_click":
+            for tab in self.all_tabs():
+                if tab.view is not None:
+                    security.set_media_click(tab.view.get_settings(), value)
+        elif key == "page_zoom":
+            for tab in self.all_tabs():
+                self.apply_zoom(tab)
+        elif key == "reader_follows" and self.active is not None and self.active.reader:
+            self.active.reader = False
+            self.toggle_reader()
         return True
+
+    def apply_spelling(self):
+        """Turn the spell checker of every web context on or off."""
+        on = self.store.settings["autocorrect"]
+        for ctx in self.all_contexts() + [self.ephemeral_ctx]:
+            ctx.set_spell_checking_enabled(on)
 
     def apply_motion(self):
         """Read the reduce-motion switches. Mark the windows with the CSS class."""
@@ -756,9 +785,11 @@ class Window(Gtk.ApplicationWindow):
 
     def zoom_level_for(self, tab):
         site = store.registrable_host(tab.host)
+        saved = self.store.settings["zoom_by_host"].get(site)
+        base = saved if saved is not None else self.store.settings["page_zoom"]
         if tab.private:
-            return self.private_zoom.get(site, self.store.zoom_for(tab.host))
-        return self.store.zoom_for(tab.host)
+            return self.private_zoom.get(site, base)
+        return base
 
     def set_zoom_level(self, tab, level):
         level = store.clean_zoom(level)
@@ -894,6 +925,7 @@ class Window(Gtk.ApplicationWindow):
             data, cache = store.space_store_dirs(space.id)
             ctx = create_persistent_context(data, cache)
             ctx.connect("download-started", self._on_download_started)
+            ctx.set_spell_checking_enabled(self.store.settings["autocorrect"])
             self.space_ctxs[space.id] = ctx
         return ctx
 
@@ -1827,21 +1859,48 @@ class Window(Gtk.ApplicationWindow):
         spaces.regroup(self.tabs, self.space.splits)
 
     def open_tab(self, url="", private=False, background=False, title="", pinned=False,
-                 clean=False):
-        """Open a tab. If CLEAN is true, the user chose URL: drop tracking parameters."""
+                 clean=False, opener=None, link=None):
+        """Open a tab. If CLEAN is true, the user chose URL: drop tracking parameters.
+
+        OPENER is the tab that a link came from. LINK is "front" or "behind" for
+        a tab that a link opens. The setting "New tab position" decides the place.
+        """
         if clean and url:
             url = cleanlink.clean_link(url)
+        settings = self.store.settings
         tab = Tab(self, url, title, pinned, private)
         self._animate = not self._no_anim
-        self.tabs.append(tab)
+        self._undo_ok = False
+        index = tabplace.insert_index(
+            self.tabs, opener or self.active, settings["tabs_new_place"],
+            from_link=link == "front",
+            beside=link == "behind" or settings["tabs_front_beside"])
+        if pinned:
+            index = len(self.tabs)
+        self.tabs.insert(index, tab)
         self._sort_tabs()
         if background:
+            # A tab that waits keeps no page until the user goes to it.
+            if url and not settings["tabs_lazy"] and security.loadable(url):
+                tab.ensure_view()
             self.refresh()
             self.schedule_save()
         else:
             # select_tab shows the address field for a blank tab.
             self.select_tab(tab)
         return tab
+
+    def go_to_page(self, url):
+        """Select an open tab that shows URL (ignoring the fragment). Return True if found."""
+        want = pins.bare(url)
+        for index, space in enumerate(self.spaces):
+            for tab in space.tabs:
+                if not tab.private and tab.url and pins.bare(tab.url) == want:
+                    if index != self.space_index:
+                        self.switch_space(index)
+                    self.select_tab(tab)
+                    return True
+        return False
 
     def open_in_current(self, url, clean=False):
         if self.active is None:
@@ -1856,6 +1915,7 @@ class Window(Gtk.ApplicationWindow):
         self.close_peek(refocus=False)
         self.hide_prompts(refocus=False)
         self._hide_status()
+        self._undo_ok = False
         now = time.monotonic()
         if self.active is not None:
             self.active.last_active = now
@@ -1909,6 +1969,7 @@ class Window(Gtk.ApplicationWindow):
             self.put_down(tab)
             return
         index = self.tabs.index(tab)
+        closed_url = not tab.private and bool(tab.url)
         if not tab.private and tab.url:
             self.closed.append({"url": tab.url, "title": tab.title, "pinned": tab.pinned})
             del self.closed[:-CLOSED_CAP]
@@ -1921,15 +1982,23 @@ class Window(Gtk.ApplicationWindow):
         self.tabs.remove(tab)
         self._destroy_view(tab)
         self._animate = not self._no_anim
-        if not self.tabs:
-            self.open_tab()
-        elif tab is self.active:
-            self.select_tab(partner or self.tabs[min(index, len(self.tabs) - 1)])
+        settings = self.store.settings
+        if tab is self.active or not self.tabs:
+            chosen = tabplace.after_close(
+                self.tabs, index, self.space.previous,
+                settings["tabs_close_goes_back"], settings["tabs_new_after_last"],
+                partner)
+            if chosen is None:
+                self.open_tab()
+            else:
+                self.select_tab(chosen)
         elif partner is not None and partner is self.active:
             self._show(partner)
         self.refresh()
         self.schedule_save()
         self.show_field_if_blank()
+        # Ctrl+Z reopens this tab while closing it is the last thing done.
+        self._undo_ok = bool(closed_url)
 
     def reopen_closed(self):
         if self.closed:
@@ -2218,7 +2287,8 @@ class Window(Gtk.ApplicationWindow):
             return
         keys = ("accent", "muted", "background", "lighter_background",
                 "foreground", "light_foreground")
-        tab.run_in_world(js_call(read_resource("reader.js"), {k: self.colors[k] for k in keys}))
+        palette = self.colors if self.store.settings["reader_follows"] else theme.LIGHT
+        tab.run_in_world(js_call(read_resource("reader.js"), {k: palette[k] for k in keys}))
         tab.reader = True
 
     def start_hide(self):
@@ -2255,7 +2325,8 @@ class Window(Gtk.ApplicationWindow):
     def zoom(self, step):
         if self.active and self.active.view:
             view = self.active.view
-            level = 1.0 if step == 0 else view.get_zoom_level() + step
+            level = (self.store.settings["page_zoom"] if step == 0
+                     else view.get_zoom_level() + step)
             self.set_zoom_level(self.active, level)
 
     # clipboard
@@ -2265,7 +2336,7 @@ class Window(Gtk.ApplicationWindow):
 
     def paste_and_go(self):
         def got(_clipboard, text):
-            url = omnibox.classify(text or "", self.store.settings["engine"])
+            url = omnibox.classify(text or "", *omnibox.engine_of(self.store.settings))
             if url:
                 self.open_in_current(url, clean=True)
         Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).request_text(got)
@@ -2429,9 +2500,51 @@ class Window(Gtk.ApplicationWindow):
         download.connect("finished", self._on_download_end, item, False)
         download.connect("failed", self._on_download_end, item, True)
 
+    def download_folder(self):
+        """Return the folder for downloads: the setting, or the Downloads folder."""
+        chosen = self.store.settings["downloads_dir"]
+        if chosen and os.path.isdir(chosen):
+            return chosen
+        return (GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOWNLOAD)
+                or os.path.expanduser("~/Downloads"))
+
+    def _ask_destination(self, download, directory, suggested, item):
+        """Ask where to save. Cancel the download if the user cancels."""
+        name = security.safe_download_name(suggested)
+        chooser = Gtk.FileChooserNative.new(
+            "Save file", self, Gtk.FileChooserAction.SAVE, "Save", "Cancel")
+        chooser.set_do_overwrite_confirmation(True)
+        chooser.set_current_name(name)
+        try:
+            os.makedirs(directory, exist_ok=True)
+            chooser.set_current_folder(directory)
+        except OSError as exc:
+            log.warning("download folder failed: %s", exc)
+
+        def answered(dialog, response):
+            path = dialog.get_filename()
+            dialog.destroy()
+            if response != Gtk.ResponseType.ACCEPT or not path:
+                item["failed"] = True
+                download.cancel()
+            else:
+                folder = os.path.dirname(path)
+                final = os.path.join(folder, security.safe_download_name(os.path.basename(path)))
+                item["name"] = os.path.basename(final)
+                item["dir"] = folder
+                download.set_allow_overwrite(True)
+                download.set_destination(GLib.filename_to_uri(final, None))
+            self.panel.schedule()
+
+        chooser.connect("response", answered)
+        item["chooser"] = chooser
+        chooser.show()
+
     def _on_decide_destination(self, download, suggested, item):
-        directory = (GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOWNLOAD)
-                     or os.path.expanduser("~/Downloads"))
+        directory = self.download_folder()
+        if self.store.settings["downloads_ask"]:
+            self._ask_destination(download, directory, suggested, item)
+            return True
         try:
             os.makedirs(directory, exist_ok=True)
             name, path = security.reserve_name(
@@ -2557,7 +2670,14 @@ class Window(Gtk.ApplicationWindow):
         # keys that it binds. Only the others come here.
         ctrl, shift, alt = shortcuts.modifiers(event.state)
         name = Gdk.keyval_name(Gdk.keyval_to_lower(event.keyval)) or ""
+        if name in ("Control_L", "Control_R") and not shift and not alt:
+            self.show_key_numbers(True)
         if name == "escape" or name == "Escape":
+            if (self._fullscreen and self.store.settings["fullscreen_escape_twice"]
+                    and time.monotonic() - self._esc_armed > ESC_TWICE_S):
+                self._esc_armed = time.monotonic()
+                self.toast("Press Esc again to leave full screen")
+                return True
             return self._escape()
         if name == "F5":
             return self._do(lambda: self.active and self.active.view and self.active.view.reload())
@@ -2598,11 +2718,35 @@ class Window(Gtk.ApplicationWindow):
             return self._do(lambda: self.cycle(-1 if shift or name == "ISO_Left_Tab" else 1))
         if len(name) == 1 and name in "123456789" and not shift:
             return self._do(lambda: self.jump(int(name)))
+        if (name == "z" and not shift and not alt and self._undo_ok
+                and self.store.settings["tabs_undo_reopens"]):
+            self._undo_ok = False
+            return self._do(self.reopen_closed)
         if shift:
             action = shortcuts.SHIFT.get(name)
         else:
             action = shortcuts.plain_action(name, event.state)
         return self._do(getattr(self, action)) if action else False
+
+    def show_key_numbers(self, on):
+        """Show or hide the numbers of Ctrl+1 to Ctrl+9 on the rows."""
+        on = bool(on) and self.store.settings["tabs_shortcuts"]
+        if on == self._ctrl_held:
+            return
+        self._ctrl_held = on
+        numbers = {}
+        if on:
+            shown = self.shown_tabs()
+            for position, tab in enumerate(shown[:8]):
+                numbers[tab] = position + 1
+            if len(shown) > 8:
+                numbers[shown[-1]] = 9
+        self.strip.show_numbers(numbers)
+
+    def _on_key_release(self, _widget, event):
+        if Gdk.keyval_name(event.keyval) in ("Control_L", "Control_R"):
+            self.show_key_numbers(False)
+        return False
 
     @staticmethod
     def _do(func):

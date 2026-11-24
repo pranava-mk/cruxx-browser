@@ -218,6 +218,8 @@ class Driver(BaseDriver):
     # tab-close: close others and close below leave the pins
     def run_tab_close(self):
         win = self.win
+        # This test counts on new tabs at the end of the row.
+        win.set_option("tabs_new_place", "end")
         first = win.tabs[0]
         pin = self.open_page("a", pinned=True)
         yield self.loaded(pin, self.page("a"))

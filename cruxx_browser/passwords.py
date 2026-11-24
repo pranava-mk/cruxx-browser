@@ -103,7 +103,8 @@ class Passwords:
         if kind == "submit":
             self._on_submit(tab, origin, message)
         elif kind == "focus":
-            self._show_fill(tab, origin, message["rect"])
+            if self.win.store.settings["passwords_fill"]:
+                self._show_fill(tab, origin, message["rect"])
         else:
             self.hide_fill()
 

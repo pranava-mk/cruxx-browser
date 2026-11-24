@@ -465,6 +465,60 @@ class SettingsWindow(Gtk.Window):
         engines = [(name, omnibox.engine_label(name)) for name in store.ENGINES]
         return choice(engines, self._opt("engine"), lambda v: self._set("engine", v))
 
+    def _c_search_shift(self):
+        items = [("off", "Off")] + [(n, omnibox.engine_label(n)) for n in store.ENGINES
+                                    if n != "custom"]
+        return choice(items, self._opt("search_shift"), lambda v: self._set("search_shift", v))
+
+    def _c_search_custom(self):
+        entry = Gtk.Entry(hexpand=True)
+        entry.set_max_length(store.CUSTOM_MAX)
+        entry.set_placeholder_text("https://example.com/search?q={q}")
+        entry.set_text(self._opt("search_custom"))
+
+        def save(*_args):
+            text = entry.get_text()
+            if store.clean_custom(text) is None:
+                self._say("Use an http or https address with one {q} for the words.")
+                return False
+            self._set("search_custom", text)
+            entry.set_text(self._opt("search_custom"))
+            return False
+
+        entry.connect("activate", save)
+        entry.connect("focus-out-event", save)
+        return entry
+
+    def _c_pageZoom(self):
+        items = [(str(z), "%d%%" % round(z * 100)) for z in store.ZOOM_CHOICES]
+        return choice(items, str(self._opt("page_zoom")),
+                      lambda v: self._set("page_zoom", float(v)))
+
+    def _c_tabs_newPlace(self):
+        return choice([("next", "After the tab you are on"), ("top", "Top of the row"),
+                       ("end", "End of the row")], self._opt("tabs_new_place"),
+                      lambda v: self._set("tabs_new_place", v))
+
+    def _c_downloads_folder(self):
+        box = Gtk.Box(spacing=6)
+        chooser = Gtk.FileChooserButton.new("Save to", Gtk.FileChooserAction.SELECT_FOLDER)
+        chooser.set_filename(self.win.download_folder())
+
+        def picked(_button):
+            path = chooser.get_filename()
+            if path:
+                self._set("downloads_dir", path)
+
+        chooser.connect("file-set", picked)
+
+        def reset(*_args):
+            self._set("downloads_dir", "")
+            chooser.set_filename(self.win.download_folder())
+
+        box.pack_start(chooser, False, False, 0)
+        box.pack_start(button("Default", reset), False, False, 0)
+        return box
+
     def _c_tabs_layout(self):
         return choice([("left", "Left"), ("top", "Top")], self.win.side, self.win.set_side)
 

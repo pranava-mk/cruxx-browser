@@ -11,7 +11,7 @@ gi.require_version("Gdk", "3.0")
 gi.require_version("Pango", "1.0")
 from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
 
-from . import motion, spaces  # noqa: E402
+from . import motion, spaces, store  # noqa: E402
 from .pager import Pager  # noqa: E402
 from .pins import unread_count  # noqa: E402
 from .widgets import Glyph, Mark, letter_for, track_hover, track_press  # noqa: E402
@@ -102,6 +102,12 @@ class TabRow(Gtk.EventBox):
         self.mark = Mark(metrics["mark"])
         self.label = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
         self.label.get_style_context().add_class("cruxx-title")
+        # The number of the key Ctrl+1 to Ctrl+9. It shows while Ctrl is held.
+        self.num = Gtk.Label()
+        self.num.get_style_context().add_class("cruxx-num")
+        self.num.set_no_show_all(True)
+        self._live = False
+        self._hover = False
         self.close = Gtk.EventBox()
         self.close.set_visible_window(True)
         self.close.set_size_request(15, 15)
@@ -109,6 +115,7 @@ class TabRow(Gtk.EventBox):
         self.close.add(Glyph("close", 15, 5, 1.3))
         self.close.get_style_context().add_class("cruxx-close")
         self.close.connect("button-press-event", self._on_close_press)
+        box.pack_start(self.num, False, False, 0)
         box.pack_start(self.mark, False, False, 0)
         box.pack_start(self.label, True, True, 0)
         box.pack_end(self.close, False, False, 0)
@@ -135,11 +142,23 @@ class TabRow(Gtk.EventBox):
         self.add(box)
         track_press(self)
         self.connect("button-press-event", self._on_press)
-        track_hover(self)
+        track_hover(self, self._on_hover)
         self.close.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
         self._shown = None
         self.show_all()
         self.update(False)
+
+    def _on_hover(self, on):
+        """The live row shows its address. Under the pointer it shows its title."""
+        self._hover = bool(on)
+        if self._live and self.win.store.settings["tabs_address"]:
+            self.update(self._live)
+
+    def set_number(self, number):
+        """Show NUMBER (1 to 9) before the mark, or hide the number if it is 0."""
+        self.num.set_visible(bool(number))
+        if number:
+            self.num.set_text(str(number))
 
     def _on_close_press(self, _w, event):
         if event.button in (8, 9):
@@ -162,7 +181,11 @@ class TabRow(Gtk.EventBox):
         if event.button == 1 and event.type == Gdk.EventType.DOUBLE_BUTTON_PRESS:
             self.start_rename()
         elif event.button == 1 and event.type == Gdk.EventType.BUTTON_PRESS:
-            if self.win.active is self.tab and self._on_mark(event):
+            if self.win.active is self.tab and self.win.store.settings[
+                    "tabs_click_address_only"]:
+                # The live row edits its address. No site card.
+                self.win.focus_omnibox()
+            elif self.win.active is self.tab and self._on_mark(event):
                 # A click on the mark of the selected row opens the site card.
                 self.win.open_site_card(self.tab)
             else:
@@ -220,14 +243,20 @@ class TabRow(Gtk.EventBox):
     def update(self, live):
         tab = self.tab
         paired = self.win.pair_state(tab)
-        glyph = self.win.store.settings["glyph"]
-        state = (tab.title, tab.favicon, tab.url, live, tab.private, tab.blocked_popups,
-                 paired, tab.floating, tab.playing, tab.muted, glyph)
+        settings = self.win.store.settings
+        glyph = settings["glyph"]
+        self._live = live
+        address = (live and settings["tabs_address"] and not self._hover
+                   and store.host_of(tab.url))
+        shown = address or tab.title
+        dim = bool(settings["tabs_sleep_dim"] and tab.asleep and not live)
+        state = (shown, tab.favicon, tab.url, live, tab.private, tab.blocked_popups,
+                 paired, tab.floating, tab.playing, tab.muted, glyph, dim)
         if state == self._shown:
             return
         self._shown = state
-        if self.label.get_text() != tab.title:
-            self.label.set_text(tab.title)
+        if self.label.get_text() != shown:
+            self.label.set_text(shown)
         blank = not tab.url or tab.url == "about:blank"
         self.mark.set_visible(not blank)
         self.float_mark.set_visible(tab.floating)
@@ -238,7 +267,7 @@ class TabRow(Gtk.EventBox):
                               letter_for(tab.url, tab.title))
         context = self.get_style_context()
         for name, on in (("live", live), ("private", tab.private),
-                         ("paired", bool(paired))):
+                         ("paired", bool(paired)), ("dim", dim)):
             (context.add_class if on else context.remove_class)(name)
         tip = tab.title + ("\n" + tab.url if tab.url else "")
         if self.get_tooltip_text() != tip:
@@ -1018,6 +1047,12 @@ class TabStrip:
         self.pins_flow.show_all()
         for child in self.pins_flow.get_children():
             child.set_can_focus(False)
+
+    def show_numbers(self, numbers):
+        """Show the key numbers on the rows. NUMBERS maps a tab to 1 to 9, or is empty."""
+        for tab, widget in self.items.items():
+            if isinstance(widget, TabRow):
+                widget.set_number(numbers.get(tab, 0))
 
     def update_all(self, active):
         for tab, widget in self.items.items():

@@ -10,12 +10,12 @@ from cruxx_browser import omnibox, shortcuts, store  # noqa: E402
 class OptionTest(unittest.TestCase):
     def test_engine(self):
         self.assertEqual(store.check_option("engine", "kagi"), "kagi")
-        for bad in ("bing", 3, None):
+        for bad in ("nope", 3, None):
             with self.assertRaises(ValueError):
                 store.check_option("engine", bad)
 
     def test_engines_match_omnibox(self):
-        self.assertEqual(set(store.ENGINES), set(omnibox.ENGINES))
+        self.assertEqual(set(store.ENGINES) - {"custom"}, set(omnibox.ENGINES))
 
     def test_bool_and_sleep(self):
         self.assertIs(store.check_option("shield_enabled", False), False)
@@ -81,7 +81,7 @@ class StoreOptionTest(unittest.TestCase):
         data = store.Store()
         data.set_option("engine", "brave")
         with self.assertRaises(ValueError):
-            data.set_option("engine", "bing")
+            data.set_option("engine", "nope")
         self.assertEqual(store.Store().settings["engine"], "brave")
 
     def test_zoom_store(self):
@@ -96,7 +96,7 @@ class StoreOptionTest(unittest.TestCase):
     def test_bad_settings_file(self):
         data = store.Store()
         data.settings["zoom_by_host"] = {"a.com": 9, "b.com": "x", "c.com": 1.0}
-        data.settings["engine"] = "bing"
+        data.settings["engine"] = "nope"
         data.save_settings()
         again = store.Store().settings
         self.assertEqual(again["zoom_by_host"], {"a.com": store.ZOOM_MAX})

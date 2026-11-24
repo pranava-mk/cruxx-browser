@@ -33,7 +33,8 @@ def build_parser():
                                                   "tab-menu", "tab-mute", "tab-move",
                                                   "tab-split", "tab-close",
                                                   "blank-field", "address-commands",
-                                                  "look-dusk", "look-misc"),
+                                                  "look-dusk", "look-misc", "browse-misc",
+                                                  "settings-tabs", "settings-browsing"),
                         help=argparse.SUPPRESS)
     # Write a PNG of the main window just before a test run ends.
     parser.add_argument("--test-shot", metavar="FILE", help=argparse.SUPPRESS)
