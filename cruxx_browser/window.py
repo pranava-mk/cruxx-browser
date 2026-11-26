@@ -369,7 +369,12 @@ class Window(Gtk.ApplicationWindow):
         self.connect("window-state-event", self._on_state)
         self.connect("notify::is-active", self._on_active_changed)
         self.passwords = passwords_mod.Passwords(self)
-        GLib.timeout_add_seconds(sleep.CHECK_SECONDS, self._sleep_timer)
+        # The sweep timer starts only when a tab could sleep (see _sleep_rearm).
+        self._sleep_src = 0
+        self._sleep_every = 0
+        self._sleep_ready = True
+        self._watch_memory()
+        self._sleep_rearm()
 
     # spaces: the current space holds the tabs that the strip shows
     @property
@@ -431,6 +436,11 @@ class Window(Gtk.ApplicationWindow):
         self.float_hint.get_style_context().add_class("muted")
         self.float_hint.show()
         self.stack.add_named(self.float_hint, "floating")
+        # A blank tab has no WebView until its first load. This empty page shows
+        # in its place. Upstream: Browser.swift:3434-3452 (warmBlank).
+        self.blank_hint = Gtk.Box()
+        self.blank_hint.show()
+        self.stack.add_named(self.blank_hint, "blank")
         self.panel = Panel(self)
         self.site_panel = SitePanel(self)
         # Floating things lie over the page, in this order from the bottom.
@@ -746,6 +756,8 @@ class Window(Gtk.ApplicationWindow):
             self._sync_loadline()
         elif key in ("tabs_sleep_dim", "tabs_address", "tabs_click_address_only"):
             self.strip.update_all(self.active)
+        elif key in ("sleep_after_min", "sleep_pinned", "keep_awake_enabled"):
+            self._sleep_rearm()
         elif key == "tabs_shortcuts":
             self.show_key_numbers(False)
         elif key == "autocorrect":
@@ -827,6 +839,8 @@ class Window(Gtk.ApplicationWindow):
         for window in windows:
             context = window.get_style_context()
             (context.add_class if on else context.remove_class)("reduced")
+        # Low power changes the sleep wait.
+        self._sleep_rearm()
 
     def set_side(self, side):
         if side in ("left", "top") and side != self.side:
@@ -1174,6 +1188,11 @@ class Window(Gtk.ApplicationWindow):
         tab.view.show()
         tab.view.connect("focus-in-event", self._on_view_focus, tab)
         self._place(tab)
+        if (tab is self.active and self.stack.get_visible_child() is self.blank_hint
+                and not tab.floating and self.split_of(tab) is None):
+            # The first load of a blank tab made this view. Show it now.
+            self.stack.set_visible_child(tab.view)
+        self._sleep_rearm()
 
     def _place(self, tab):
         """Put the view of TAB where it belongs: a pane of its pair, or the stack."""
@@ -1208,10 +1227,20 @@ class Window(Gtk.ApplicationWindow):
             parent = view.get_parent()
             if parent is not None:
                 parent.remove(view)
+            # Upstream: Stuck.swift (end a page process that does not answer when
+            # its view goes). WebKitGTK knows the process of the view, so ask it
+            # here, before the view is gone. No pid is guessed.
+            if not view.get_is_web_process_responsive():
+                view.terminate_web_process()
             view.destroy()
 
     def _show(self, tab):
         """Show TAB. If it is in a pair, show the pair. TAB is the focused pane."""
+        if (tab.view is None and not tab.stored_url and tab.holder is None and not tab.peek
+                and not tab.floating and self.split_of(tab) is None):
+            # A blank tab makes no WebView (no web process) until the first load.
+            self.stack.set_visible_child(self.blank_hint)
+            return
         tab.ensure_view()
         if tab.floating:
             self.stack.set_visible_child(self.float_hint)
@@ -2756,6 +2785,8 @@ class Window(Gtk.ApplicationWindow):
         self._sync_wall()
         self._sync_loadline()
         self.schedule_save()
+        # The tab that was left can sleep now.
+        self._sleep_rearm()
         if tab.url:
             tab.view.grab_focus()
         self.show_field_if_blank()
@@ -3610,8 +3641,10 @@ class Window(Gtk.ApplicationWindow):
 
     # session
     def schedule_save(self):
+        # Upstream: Browser.swift:4529-4538 (session write debounce 1.2 s).
+        # The store drops a write if the bytes did not change.
         if not self._save_src:
-            self._save_src = GLib.timeout_add(1000, self._save_timer)
+            self._save_src = GLib.timeout_add(1200, self._save_timer)
 
     def _save_timer(self):
         self._save_src = 0
@@ -3888,36 +3921,129 @@ class Window(Gtk.ApplicationWindow):
                 return True
         return False
 
-    def _sleep_timer(self):
-        self.sleep_tick()
-        return True
-
-    def sleep_tick(self):
-        """Put the tabs that were not used for a long time to sleep."""
-        now = time.monotonic()
-        if self.active is not None:
-            self.active.last_active = now
+    def _sleep_settings(self):
+        """Return the sleep settings for sleep.candidates. Low power is read now."""
         settings = self.store.settings
-        wanted = {"sleep_after_min": (settings["sleep_after_min"]
-                                      if self.sleep_override_min is None
-                                      else self.sleep_override_min),
-                  "sleep_pinned": settings["sleep_pinned"]}
-        enabled = settings["keep_awake_enabled"]
+        return {"sleep_after_min": (settings["sleep_after_min"]
+                                    if self.sleep_override_min is None
+                                    else self.sleep_override_min),
+                "sleep_pinned": settings["sleep_pinned"],
+                "light": self._power.light}
+
+    def _tab_busy(self, tab):
+        """Return True if the page of TAB is in the middle of something.
+
+        Camera or microphone in use, the inspector open, or the page on screen
+        came from this tab (a sign-in pop-up).
+        Upstream: Sleep.swift:221-246 (busy).
+        """
+        view = tab.view
+        if view is None:
+            return False
+        for name in ("get_camera_capture_state", "get_microphone_capture_state",
+                     "get_display_capture_state"):
+            getter = getattr(view, name, None)
+            if getter is not None and getter() != WebKit2.MediaCaptureState.NONE:
+                return True
+        inspector = view.get_inspector()
+        if inspector is not None and inspector.get_web_view() is not None:
+            return True
+        front = self.active
+        return bool(front is not None and front is not tab and front.related is not None
+                    and front.related is view)
+
+    def _sleep_infos(self, visible, everything):
+        enabled = self.store.settings["keep_awake_enabled"]
         infos = []
-        # Both panes of a visible pair stay awake.
-        visible = self.visible_tabs()
-        everything = self.all_tabs()
         for index, tab in enumerate(everything):
             view = tab.view
             infos.append({
                 "id": index, "selected": tab in visible or tab.floating,
                 "last_active": tab.last_active, "has_view": view is not None,
                 "playing": bool(view is not None and view.is_playing_audio()),
+                "loading": bool(view is not None and view.is_loading()),
+                "busy": self._tab_busy(tab), "blank": self._is_blank(tab),
                 "downloading": self._download_pending(tab), "pinned": tab.pinned,
                 "keep_awake": enabled and self.is_kept_awake(tab)})
-        for index in sleep.candidates(infos, now, wanted):
+        return infos
+
+    def _sleep_rearm(self):
+        """Start, stop or change the sweep timer. Call it when the facts change.
+
+        The timer runs only when a tab could sleep: sleep is not set to never
+        and a tab other than the shown ones has a view. The interval follows
+        the wait, also when the setting or the power state changes.
+        Upstream: Sleep.swift:93-103. Upstream sets the interval once; here it
+        follows the setting and the power state.
+        """
+        if not getattr(self, "_sleep_ready", False):
+            return
+        wanted = 0
+        settings = self._sleep_settings()
+        wait = sleep.wait_seconds(settings["sleep_after_min"], settings["light"])
+        if wait is not None:
+            infos = self._sleep_infos_light(self.visible_tabs(), self.all_tabs())
+            if sleep.sleepers_possible(infos, settings):
+                wanted = sleep.sweep_seconds(wait)
+        if wanted == self._sleep_every:
+            return
+        if self._sleep_src:
+            GLib.source_remove(self._sleep_src)
+            self._sleep_src = 0
+        self._sleep_every = wanted
+        if wanted:
+            self._sleep_src = GLib.timeout_add_seconds(wanted, self._sleep_timer)
+
+    def _sleep_infos_light(self, visible, everything):
+        """Return the facts that sleepers_possible needs. No page is asked."""
+        return [{"selected": tab in visible or tab.floating,
+                 "has_view": tab.view is not None, "pinned": tab.pinned}
+                for tab in everything]
+
+    def _sleep_timer(self):
+        self.sleep_tick()
+        # The tick can end the need for the timer, or the wait can have changed.
+        self._sleep_src = 0
+        self._sleep_every = 0
+        self._sleep_rearm()
+        return False
+
+    def _watch_memory(self):
+        """Follow the memory pressure of the system. It sends a signal, no polling.
+
+        Upstream: Sleep.swift:105-112. No monitor: skip quietly.
+        """
+        self._memory_monitor = None
+        try:
+            monitor = Gio.MemoryMonitor.dup_default()
+            monitor.connect("low-memory-warning", self._on_memory_warning)
+        except Exception as exc:  # GLib.Error or a missing signal
+            log.debug("memory monitor not available: %s", exc)
+            return
+        self._memory_monitor = monitor
+
+    def _on_memory_warning(self, _monitor, level):
+        self.sleep_tick(wait=sleep.pressure_wait(level))
+
+    def sleep_tick(self, wait=None):
+        """Put the tabs that were not used for a long time to sleep.
+
+        WAIT (seconds) is set by memory pressure. Then the tabs of the
+        auto-close rule are not looked at.
+        """
+        now = time.monotonic()
+        if self.active is not None:
+            self.active.last_active = now
+        # Both panes of a visible pair stay awake.
+        visible = self.visible_tabs()
+        everything = self.all_tabs()
+        infos = self._sleep_infos(visible, everything)
+        for index in sleep.candidates(infos, now, self._sleep_settings(), wait):
             self.sleep_tab(everything[index])
-        self.close_left_alone(now, visible)
+        if wait is None:
+            self.close_left_alone(now, visible)
+        else:
+            self._sleep_rearm()
 
     def close_left_alone(self, now, visible):
         """Close the tabs of this space that nobody went to for the set time.

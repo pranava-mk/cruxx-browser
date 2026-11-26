@@ -23,6 +23,7 @@ WM_CLASS = "cruxx-browser"
 # away from the user's work (see bin/test-window-rule).
 TEST_WM_CLASS = "cruxx-browser-test"
 TEST_TIMEOUT_S = 25
+HISTORY_DELAY_MS = 1500
 
 
 class CruxxApp(Gtk.Application):
@@ -117,7 +118,10 @@ class CruxxApp(Gtk.Application):
         self.shield.compile()
         self.window = Window(self, opts, self.store)
         self.window.present()
-        GLib.timeout_add_seconds(5, self._flush)
+        # No timer runs while the history is clean. The store calls this when
+        # it changes (Upstream: History.swift:846-856, write after 1.5 s).
+        self._flush_src = 0
+        self.store.on_dirty = self._arm_flush
         if opts.test_url:
             self.window.finished_cb = self._test_finished
             if opts.test_sleep:
@@ -320,12 +324,17 @@ class CruxxApp(Gtk.Application):
         self.quit()
         return False
 
+    def _arm_flush(self):
+        if not self._flush_src:
+            self._flush_src = GLib.timeout_add(HISTORY_DELAY_MS, self._flush)
+
     def _flush(self):
+        self._flush_src = 0
         try:
             self.store.flush()
         except OSError as exc:
             log.warning("history flush failed: %s", exc)
-        return True
+        return False
 
     def do_shutdown(self):
         if self.window is not None:
@@ -333,7 +342,8 @@ class CruxxApp(Gtk.Application):
             # The store refuses these writes in a test run.
             self.window.save_session()
             try:
-                self.store.flush()
+                # Wait until every queued write is on disk.
+                self.store.close()
             except OSError as exc:
                 log.warning("history flush failed: %s", exc)
         Gtk.Application.do_shutdown(self)

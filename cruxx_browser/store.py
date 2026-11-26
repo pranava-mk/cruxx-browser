@@ -4,6 +4,7 @@ session, settings and hidden-element rules.
 This module does not import Gtk or WebKit.
 """
 
+import hashlib
 import json
 import logging
 import os
@@ -13,7 +14,7 @@ import tempfile
 import time
 import urllib.parse
 
-from . import (importer, keymap, linkroutes, panelsites, pins, popups, privacy, security, sidefold, sitesearch, sitestyles, sleep, spaces, tabplace,
+from . import (diskq, importer, keymap, linkroutes, panelsites, pins, popups, privacy, security, sidefold, sitesearch, sitestyles, sleep, spaces, tabplace,
                theme, wall, webmail)
 
 log = logging.getLogger(__name__)
@@ -437,23 +438,12 @@ def remove_space_store(space_id):
 
 
 def write_json_atomic(path, obj):
-    """Write OBJ as JSON to PATH. Use a temp file and a rename."""
-    directory = os.path.dirname(path)
-    make_private_dir(directory)
-    fd, tmp = tempfile.mkstemp(dir=directory, prefix=".tmp-")
-    try:
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(obj, handle)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+    """Write OBJ as JSON to PATH now. Use a temp file and a rename.
+
+    A waiting background write of PATH is dropped, so it cannot come later.
+    """
+    make_private_dir(os.path.dirname(path))
+    diskq.write_now(path, json.dumps(obj).encode("utf-8"))
 
 
 def read_json(path, default):
@@ -543,6 +533,8 @@ class Store:
         self.cfg = config_dir()
         make_private_dir(self.dir)
         make_private_dir(self.cfg)
+        self.on_dirty = None
+        self._digests = {}
         self.history = _clean_list(
             read_json(self._p("history.json"), []), _HISTORY_SHAPE)
         self.bookmarks = _clean_list(
@@ -552,6 +544,22 @@ class Store:
         self.styles = sitestyles.clean_styles(read_json(self._p("styles.json"), {}),
                                               registrable_host)
         self.history_dirty = False
+
+    @property
+    def history(self):
+        return self._history
+
+    @history.setter
+    def history(self, rows):
+        self._history = rows
+        self._index_history()
+
+    def _index_history(self):
+        """Make the table url -> entry. The first entry of a URL wins."""
+        index = {}
+        for entry in self._history:
+            index.setdefault(entry["url"], entry)
+        self._by_url = index
 
     def _p(self, name):
         return os.path.join(self.cfg if name == "settings.json" else self.dir, name)
@@ -644,6 +652,22 @@ class Store:
         if self.read_only:
             return
         write_json_atomic(path, obj)
+
+    def _write_later(self, path, obj):
+        """Queue OBJ as JSON for PATH. The background writer writes it.
+
+        Do nothing in a read only store, or if the bytes are the same as the
+        last bytes queued for PATH. A failed write forgets the bytes, so the
+        next save tries again.
+        """
+        if self.read_only:
+            return
+        data = json.dumps(obj).encode("utf-8")
+        digest = hashlib.blake2b(data, digest_size=16).digest()
+        if self._digests.get(path) == digest:
+            return
+        self._digests[path] = digest
+        diskq.put(path, data, lambda failed: self._digests.pop(failed, None))
 
     def save_settings(self):
         self._write(self._p("settings.json"), self.settings)
@@ -763,34 +787,46 @@ class Store:
         if not url.startswith(("http://", "https://")):
             return
         now = time.time()
-        for entry in self.history:
-            if entry["url"] == url:
-                entry["visits"] += 1
-                entry["last"] = now
-                if title:
-                    entry["title"] = title
-                break
+        entry = self._by_url.get(url)
+        if entry is not None:
+            entry["visits"] += 1
+            entry["last"] = now
+            if title:
+                entry["title"] = title
         else:
-            self.history.append(
-                {"url": url, "title": title or "", "visits": 1, "last": now})
-            if len(self.history) > HISTORY_CAP:
-                self.history.sort(key=lambda e: e["last"])
-                del self.history[:len(self.history) - HISTORY_CAP]
+            entry = {"url": url, "title": title or "", "visits": 1, "last": now}
+            self._history.append(entry)
+            self._by_url[url] = entry
+            if len(self._history) > HISTORY_CAP:
+                self._history.sort(key=lambda e: e["last"])
+                del self._history[:len(self._history) - HISTORY_CAP]
+                self._index_history()
+        self._history_changed()
+
+    def _history_changed(self):
+        """Mark the history as changed. Tell the app, so it arms its timer."""
         self.history_dirty = True
+        if self.on_dirty is not None:
+            self.on_dirty()
 
     def remove_history(self, url):
-        self.history = [e for e in self.history if e["url"] != url]
-        self.history_dirty = True
+        self.history = [e for e in self._history if e["url"] != url]
+        self._history_changed()
 
     def clear_history(self):
         self.history = []
-        self.history_dirty = True
+        self._history_changed()
 
     def flush(self):
-        """Write history if it changed."""
+        """Queue the history for the background writer if it changed."""
         if self.history_dirty:
-            self._write(self._p("history.json"), self.history)
+            self._write_later(self._p("history.json"), self._history)
             self.history_dirty = False
+
+    def close(self):
+        """Queue what is dirty. Wait until every queued write is on disk."""
+        self.flush()
+        diskq.drain()
 
     def import_entries(self, bookmarks, history):
         """Merge imported BOOKMARKS and HISTORY lists. Return (added, merged) counts.
@@ -806,7 +842,7 @@ class Store:
         before = len(self.history)
         good = [e for e in history if importer.clean_entry(e["url"], e["title"])]
         self.history = importer.merge_history(self.history, good, HISTORY_CAP)
-        self.history_dirty = True
+        self._history_changed()
         try:
             self._write(self._p("bookmarks.json"), self.bookmarks)
         except OSError:
@@ -869,7 +905,7 @@ class Store:
             space_rows = [{"name": spaces.DEFAULT_NAME, "icon": "H", "tabs": tabs,
                            "active": active, "splits": [], "id": spaces.new_id(),
                            "colour": 0, "shares_sign_ins": True}]
-        self._write(self._p("session.json"),
+        self._write_later(self._p("session.json"),
                           {"version": spaces.SESSION_VERSION, "side": side,
                            "current": current, "spaces": space_rows})
 

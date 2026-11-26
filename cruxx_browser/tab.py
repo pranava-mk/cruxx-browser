@@ -1,5 +1,6 @@
 """One browser tab. A tab owns a WebView, or none until first use."""
 
+import functools
 import json
 import logging
 import os
@@ -10,7 +11,7 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("WebKit2", "4.1")
 from gi.repository import Gdk, Gio, GLib, WebKit2  # noqa: E402
 
-from . import cleanlink, markdown, pins, popups, privacy, security, sidefold, sitestyles, store  # noqa: E402
+from . import cleanlink, pins, popups, privacy, security, sidefold, sitestyles, store  # noqa: E402
 
 log = logging.getLogger(__name__)
 WORLD = "cruxx"
@@ -21,7 +22,9 @@ MAX_CLICK_URI = 8192
 RES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "resources")
 
 
+@functools.lru_cache(maxsize=None)
 def read_resource(name):
+    """Return the text of the file NAME in resources/. Read it once per process."""
     with open(os.path.join(RES_DIR, name), "r", encoding="utf-8") as handle:
         return handle.read()
 
@@ -430,6 +433,8 @@ class Tab:
                 item = value.object_get_property(name)
                 if item is not None and item.is_string():
                     found[name] = item.to_string()
+        # Loaded here: only a page with a Markdown twin needs this module.
+        from . import markdown
         twin = markdown.clean_twin(found, page)
         if twin is not None:
             title, html = markdown.page(twin[1], twin[0])

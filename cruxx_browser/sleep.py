@@ -8,6 +8,18 @@ stays. The next select makes a new WebView and loads the saved address.
 DEFAULT_AFTER_MIN = 30
 CHECK_SECONDS = 60
 MAX_AFTER_MIN = 7 * 24 * 60
+# On battery or in the power saver profile the wait is no longer than this.
+# Upstream: Sleep.swift:84-89 (sleepAfter) and Design.swift:344-346 (savingPower).
+LOW_POWER_MAX_MIN = 10
+# Sweep timer: every = min(60, max(5, wait / 4)) seconds.
+# Upstream: Sleep.swift:93-103 (watchForSleep).
+SWEEP_MAX_S = 60
+SWEEP_MIN_S = 5
+# Memory pressure. A warning sleeps the tabs idle for this long. A critical
+# level sleeps every tab that may sleep. Upstream: Sleep.swift:105-112.
+PRESSURE_WARNING_WAIT_S = 5 * 60
+# GLib.MemoryMonitorWarningLevel: LOW = 50, MEDIUM = 100, CRITICAL = 255.
+GLIB_LOW = 50
 
 
 def clean_minutes(value):
@@ -19,29 +31,95 @@ def clean_minutes(value):
     return min(value, MAX_AFTER_MIN)
 
 
-def candidates(tabs_info, now, settings):
+def wait_seconds(minutes, light=False):
+    """Return how many seconds a tab may stay unused, or None for never.
+
+    MINUTES is the setting (0 = never). If LIGHT is true (low power), the wait
+    is no longer than LOW_POWER_MAX_MIN minutes. Read LIGHT at the time of use.
+    """
+    minutes = clean_minutes(minutes)
+    if minutes == 0:
+        return None
+    if light:
+        minutes = min(minutes, LOW_POWER_MAX_MIN)
+    return minutes * 60
+
+
+def sweep_seconds(wait):
+    """Return the whole seconds between two sweeps for a WAIT in seconds.
+
+    GLib.timeout_add_seconds takes whole seconds and joins its wakeups with
+    other timers. Upstream: Sleep.swift:94.
+    """
+    return int(min(SWEEP_MAX_S, max(SWEEP_MIN_S, wait / 4)))
+
+
+def pressure_wait(level):
+    """Return the idle time that a GLib memory warning LEVEL asks for.
+
+    LOW is a warning: tabs idle for 300 s sleep. MEDIUM and CRITICAL are
+    critical: every tab that may sleep does, so the time is 0.
+    Upstream: Sleep.swift:109 (critical ? 0 : 5 * 60).
+    """
+    value = int(level)
+    return PRESSURE_WARNING_WAIT_S if value <= GLIB_LOW else 0
+
+
+def sleepers_possible(tabs_info, settings):
+    """Return True if at least one tab could sleep later.
+
+    Only the facts that change by an event count here (a view exists, the tab
+    is not shown, a pin is allowed). A sound or a download changes without an
+    event, so the sweep checks those at each tick. With no such tab, and with
+    sleep set to never, no sweep timer must run.
+    """
+    if clean_minutes(settings.get("sleep_after_min", DEFAULT_AFTER_MIN)) == 0:
+        return False
+    allow_pinned = bool(settings.get("sleep_pinned", False))
+    for info in tabs_info:
+        if info.get("selected") or not info.get("has_view"):
+            continue
+        if info.get("pinned") and not allow_pinned:
+            continue
+        return True
+    return False
+
+
+def candidates(tabs_info, now, settings, wait=None):
     """Return the ids of the tabs that must go to sleep now.
 
     TABS_INFO is a list of dicts with these keys: id, selected, last_active
     (seconds, same clock as NOW), has_view, playing, downloading, pinned,
-    keep_awake. SETTINGS has sleep_after_min (0 = never) and sleep_pinned.
+    keep_awake. These keys are optional: loading, busy (camera, microphone,
+    inspector, a page that opened the page on screen), blank.
+    SETTINGS has sleep_after_min (0 = never), sleep_pinned and light (low
+    power). WAIT (seconds) replaces the wait of the setting: memory pressure
+    uses it. Sleep set to never keeps every tab awake, also under pressure.
+    The tab left alone longest is first.
+    Upstream: Sleep.swift:118-125 (sleepIdle) and :175-185 (awake).
     """
-    minutes = clean_minutes(settings.get("sleep_after_min", DEFAULT_AFTER_MIN))
-    if minutes == 0:
+    normal = wait_seconds(settings.get("sleep_after_min", DEFAULT_AFTER_MIN),
+                          bool(settings.get("light", False)))
+    if normal is None:
         return []
-    wait = minutes * 60
+    if wait is None:
+        wait = normal
     allow_pinned = bool(settings.get("sleep_pinned", False))
-    out = []
+    found = []
     for info in tabs_info:
         if info.get("selected") or not info.get("has_view"):
             continue
         if info.get("playing") or info.get("downloading") or info.get("keep_awake"):
             continue
+        if info.get("loading") or info.get("busy") or info.get("blank"):
+            continue
         if info.get("pinned") and not allow_pinned:
             continue
-        if now - info.get("last_active", now) >= wait:
-            out.append(info["id"])
-    return out
+        last = info.get("last_active", now)
+        if now - last >= wait:
+            found.append((last, info["id"]))
+    found.sort(key=lambda pair: pair[0])
+    return [ident for _last, ident in found]
 
 
 # Setting "Close tabs you leave alone": hours, 0 = never.

@@ -63,6 +63,7 @@ class StoreTest(unittest.TestCase):
     def test_store_dirs_and_files(self):
         data = store.Store()
         data.save_session([], 0, "left")
+        data.close()
         self.assertEqual(self.mode(store.data_dir()), 0o700)
         self.assertEqual(self.mode(os.path.join(store.data_dir(), "session.json")), 0o600)
 
@@ -101,7 +102,7 @@ class StoreTest(unittest.TestCase):
         data.add_visit("about:blank", "")
         self.assertEqual(len(data.history), 1)
         self.assertEqual(data.history[0]["visits"], 2)
-        data.flush()
+        data.close()
         self.assertEqual(len(store.Store().history), 1)
 
     def test_hidden_validation(self):
