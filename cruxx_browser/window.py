@@ -12,7 +12,7 @@ gi.require_version("WebKit2", "4.1")
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango, WebKit2  # noqa: E402
 
 from . import (cleanlink, floatvideo, glass, keymap, memory, motion, omnibox,  # noqa: E402
-               pins, popups, power, privacy, reorder, security, shortcuts, sleep, spaces, store, tabmenu,
+               pins, popups, power, privacy, reorder, security, shortcuts, sidefold, sleep, spaces, store, tabmenu,
                tabplace, theme, webmail)
 from .bookmarkbar import BookmarkBar  # noqa: E402
 from .downloadbutton import DownloadsButton  # noqa: E402
@@ -284,7 +284,11 @@ class Window(Gtk.ApplicationWindow):
         self.finished_cb = None
         self.failed_cb = None
         self.side = "left"
-        self.strip_visible = True
+        self.strip_visible = not data.settings["sidebar_hides"]
+        # Ctrl+S folded the column to the strip of icons (kept for this window only).
+        self.strip_folded = False
+        self.hover = sidefold.EdgeHover()
+        self._hover_src = 0
         self._fullscreen = False
         self._undo_ok = False
         self._undo_at = 0.0
@@ -456,14 +460,35 @@ class Window(Gtk.ApplicationWindow):
         right.pack_start(self.bm_bar, False, False, 0)
         right.pack_start(self.bars, False, False, 0)
         self.strip.side.pack_start(self.bm_side, False, False, 0)
-        self.strip.side.reorder_child(self.bm_side, 0)
+        self.strip.side.reorder_child(self.bm_side, 1)
         right.pack_start(self.overlay, True, True, 0)
         root = Gtk.Box()
+        self.root = root
         root.pack_start(self.strip.left, False, False, 0)
         root.pack_start(right, True, True, 0)
         root.pack_start(self.panel, False, False, 0)
-        self.add(root)
-        root.show_all()
+        # With "Hide the column until the pointer reaches the edge", the column
+        # lies over the page in this overlay. A thin zone at the edge wakes it.
+        self.edge_overlay = Gtk.Overlay()
+        self.edge_overlay.add(root)
+        self.edge_zone = Gtk.EventBox()
+        self.edge_zone.set_visible_window(False)
+        self.edge_zone.set_size_request(sidefold.EDGE_PX, -1)
+        self.edge_zone.set_halign(Gtk.Align.START)
+        self.edge_zone.set_valign(Gtk.Align.FILL)
+        self.edge_zone.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK
+                                  | Gdk.EventMask.LEAVE_NOTIFY_MASK)
+        self.edge_zone.connect("enter-notify-event", self._on_edge, "edge")
+        self.edge_zone.connect("leave-notify-event", self._on_edge, "away")
+        self.strip.left_events.connect("enter-notify-event", self._on_edge, "column")
+        self.strip.left_events.connect("leave-notify-event", self._on_edge, "away")
+        self.strip.left_events.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK
+                                          | Gdk.EventMask.LEAVE_NOTIFY_MASK)
+        self.edge_overlay.add_overlay(self.edge_zone)
+        self.edge_zone.set_no_show_all(True)
+        self.edge_zone.hide()
+        self.add(self.edge_overlay)
+        self.edge_overlay.show_all()
         self._layout()
         self.apply_wall()
         self.refresh_bookmarks()
@@ -633,6 +658,30 @@ class Window(Gtk.ApplicationWindow):
                 self.refresh()
         elif key == "tabs_compact":
             self.strip.set_compact(value)
+        elif key == "sidebar_hides":
+            # On: the page takes the whole window. Off: the column is back beside it.
+            self.strip_visible = not value
+            self.strip_folded = False
+            self._layout()
+            self._sync_loadline()
+        elif key in ("sidebar_fold_icons", "sidebar_narrow_icons", "sidebar_width"):
+            if key == "sidebar_fold_icons":
+                self.strip_folded = False
+                if value and not self.strip_visible and not self.store.settings["sidebar_hides"]:
+                    self.strip_visible = True
+            if key != "sidebar_width":
+                self._layout()
+        elif key in ("sidebar_fold_button", "helm_back_hidden", "helm_forward_hidden",
+                     "helm_reload_hidden"):
+            self.sync_helm()
+        elif key == "toolbar_left":
+            self.strip.place_top_helm(value)
+        elif key == "foot_profile_hidden":
+            self.refresh()
+        elif key == "tabs_reading":
+            for tab in self.all_tabs():
+                tab.push_reading()
+            self.strip.update_all(self.active)
         elif key == "downloads_button":
             self.dl_button.sync()
         elif key in ("bookmarks_bar", "bookmarks_side", "bookmarks_icons_only"):
@@ -1891,8 +1940,74 @@ class Window(Gtk.ApplicationWindow):
     # layout
     def _layout(self):
         self.strip.set_mode(self.side)
-        self.strip.set_visible(self.strip_visible)
+        self.strip.set_folded(self.strip_folded and self._folds_to_icons())
+        self._place_column()
+        self.strip.place_top_helm(self.store.settings["toolbar_left"])
+        self.sync_helm()
         self.refresh()
+
+    def _folds_to_icons(self):
+        """True if Ctrl+S narrows the column to icons: a column at the side, not one that hides."""
+        settings = self.store.settings
+        return (self.side == "left" and settings["sidebar_fold_icons"]
+                and not settings["sidebar_hides"])
+
+    def hides_column(self):
+        """True while the column lies over the page and waits for the pointer."""
+        return (self.side == "left" and self.store.settings["sidebar_hides"]
+                and not self.strip_visible)
+
+    def _place_column(self):
+        """Put the column beside the page, or over it (a column that hides)."""
+        over = self.hides_column()
+        left = self.strip.left
+        want = self.edge_overlay if over else self.root
+        if left.get_parent() is not want:
+            parent = left.get_parent()
+            if parent is not None:
+                parent.remove(left)
+            if over:
+                left.set_halign(Gtk.Align.START)
+                left.set_valign(Gtk.Align.FILL)
+                self.edge_overlay.add_overlay(left)
+            else:
+                left.set_halign(Gtk.Align.FILL)
+                self.root.pack_start(left, False, False, 0)
+                self.root.reorder_child(left, 0)
+        if not over:
+            self._stop_hover_timer()
+            self.hover.reset()
+        self.edge_zone.set_visible(over and not self.hover.shown)
+        self.strip.set_visible(self.strip_visible or (over and self.hover.shown))
+
+    def _on_edge(self, _widget, event, where):
+        """The pointer came to the window edge, onto the column or away from them."""
+        if not self.hides_column():
+            return False
+        if event.detail == Gdk.NotifyType.INFERIOR or event.mode != Gdk.CrossingMode.NORMAL:
+            return False
+        if where == "away" and event.type == Gdk.EventType.ENTER_NOTIFY:
+            return False
+        action = self.hover.moved(where)
+        if action == "cancel":
+            self._stop_hover_timer()
+        elif action in ("arm_show", "arm_hide"):
+            self._stop_hover_timer()
+            delay = sidefold.SHOW_MS if action == "arm_show" else sidefold.HIDE_MS
+            self._hover_src = GLib.timeout_add(delay, self._on_hover_timer)
+        return False
+
+    def _on_hover_timer(self):
+        """The one-shot timer ended: slide the column in or out."""
+        self._hover_src = 0
+        if self.hover.fire() is not None:
+            self._place_column()
+        return False
+
+    def _stop_hover_timer(self):
+        if self._hover_src:
+            GLib.source_remove(self._hover_src)
+            self._hover_src = 0
 
     def toggle_side(self):
         self.side = "top" if self.side == "left" else "left"
@@ -1900,9 +2015,34 @@ class Window(Gtk.ApplicationWindow):
         self.schedule_save()
 
     def toggle_strip(self):
+        """Ctrl+S: fold the column to icons, or hide it, or bring it back. Keep it out or in."""
+        if self._folds_to_icons():
+            self.strip_folded = not self.strip_folded
+            self._layout()
+            return
         self.strip_visible = not self.strip_visible
+        if self.hides_column():
+            # The column was open for good and is let go: it goes out of sight.
+            self.hover.reset()
         self._layout()
         self._sync_loadline()
+
+    def reload_or_stop(self):
+        """The reload button: stop a page that loads, reload one that does not."""
+        view = self.active.view if self.active else None
+        if view is None:
+            return
+        if view.is_loading():
+            view.stop_loading()
+        else:
+            view.reload()
+
+    def sync_helm(self):
+        """Match the back, forward and reload buttons to the page in front."""
+        view = self.active.view if self.active else None
+        self.strip.sync_helm(bool(view and view.can_go_back()),
+                             bool(view and view.can_go_forward()),
+                             bool(view and view.is_loading()))
 
     def load_progress(self, tab):
         """A page made progress. Move the loading line if this tab is in front."""
@@ -1977,9 +2117,11 @@ class Window(Gtk.ApplicationWindow):
     def _sync_strip(self):
         animate, self._animate = self._animate, False
         self.strip.sync(self.shown_tabs(), self.active, animate)
+        settings = self.store.settings
         self.strip.spacebar.sync(self.spaces, self.space_index, self.side == "top",
-                                 self.store.settings["space_buttons"])
-        self.strip.spacebar.set_visible(self.spaces_on)
+                                 settings["space_buttons"] and not self.strip.icons)
+        self.strip.spacebar.set_visible(self.spaces_on and not settings["foot_profile_hidden"])
+        self.sync_helm()
         if not self.swipe.busy:
             self.strip.set_wash(self.space.colour)
         self._set_title()
@@ -2281,6 +2423,8 @@ class Window(Gtk.ApplicationWindow):
             self._set_peek_head(tab)
             return
         self.strip.update(tab, self.active)
+        if tab is self.active:
+            self.sync_helm()
         self.schedule_save()
         if tab.favicon is not None and self.store.settings["bookmarks_bar"]:
             self._queue_bookmarks()
@@ -2291,6 +2435,7 @@ class Window(Gtk.ApplicationWindow):
     def load_changed(self, tab, event):
         if tab is self.active:
             self._sync_loadline()
+            self.sync_helm()
         if event == WebKit2.LoadEvent.FINISHED:
             # A private peek is not recorded, like a private tab.
             if not tab.private:

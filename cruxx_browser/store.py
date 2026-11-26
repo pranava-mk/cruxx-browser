@@ -13,7 +13,7 @@ import tempfile
 import time
 import urllib.parse
 
-from . import (glass, importer, keymap, pins, popups, privacy, security, sitesearch, sleep, spaces, tabplace,
+from . import (glass, importer, keymap, pins, popups, privacy, security, sidefold, sitesearch, sleep, spaces, tabplace,
                theme, wall, webmail)
 
 log = logging.getLogger(__name__)
@@ -105,6 +105,17 @@ DEFAULT_SETTINGS = {
     "links_option_split": False,
     "wheel_smooth": True,
     "shortcut_keys": {},
+    "sidebar_hides": False,
+    "sidebar_fold_icons": False,
+    "sidebar_narrow_icons": False,
+    "sidebar_fold_button": False,
+    "sidebar_width": sidefold.DEFAULT_WIDTH,
+    "helm_back_hidden": False,
+    "helm_forward_hidden": False,
+    "helm_reload_hidden": False,
+    "toolbar_left": False,
+    "foot_profile_hidden": False,
+    "tabs_reading": False,
 }
 # Search engines that the omnibox knows. A test keeps this in step.
 ENGINES = ("duckduckgo", "google", "brave", "startpage", "kagi", "bing", "ecosia",
@@ -128,7 +139,10 @@ BOOL_OPTIONS = ("shield_enabled", "restore_session", "sleep_pinned",
                 "privacy_https_first", "links_peek_stays", "links_option_split",
                 "wheel_smooth", "search_keywords", "downloads_button", "tabs_switcher_behind_first",
                 "tabs_switcher_leaves_out_pins", "bookmarks_bar", "bookmarks_side",
-                "bookmarks_icons_only")
+                "bookmarks_icons_only", "sidebar_hides", "sidebar_fold_icons",
+                "sidebar_narrow_icons", "sidebar_fold_button", "helm_back_hidden",
+                "helm_forward_hidden", "helm_reload_hidden", "toolbar_left",
+                "foot_profile_hidden", "tabs_reading")
 # Choice settings: key -> allowed values.
 CHOICES = {"look": theme.LOOKS, "glyph": GLYPHS, "mail_webmail": webmail.PROVIDERS,
            "peek_modifier": PEEK_MODIFIERS, "engine": ENGINES,
@@ -218,6 +232,10 @@ def check_option(key, value):
         raise ValueError("bad value for setting %r" % (key,))
     if key == "shortcut_keys":
         if isinstance(value, dict) and keymap.clean_custom(value) == value:
+            return value
+        raise ValueError("bad value for setting %r" % (key,))
+    if key == "sidebar_width":
+        if isinstance(value, int) and sidefold.clean_width(value) == value:
             return value
         raise ValueError("bad value for setting %r" % (key,))
     if key == "page_zoom":
@@ -503,6 +521,9 @@ class Store:
         if (isinstance(zoom, (int, float)) and not isinstance(zoom, bool)
                 and float(zoom) in ZOOM_CHOICES):
             out["page_zoom"] = float(zoom)
+        width = sidefold.clean_width(raw.get("sidebar_width"))
+        if width is not None:
+            out["sidebar_width"] = width
         for key in BOOL_OPTIONS:
             if isinstance(raw.get(key), bool):
                 out[key] = raw[key]

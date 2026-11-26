@@ -26,6 +26,9 @@ def check(condition, why):
 
 
 class Driver:
+    # The exit code of a failed check. A driver can use another one.
+    fail_code = 5
+
     def __init__(self, app, action, port):
         self.app = app
         self.win = app.window
@@ -65,7 +68,7 @@ class Driver:
             return False
         except Failure as exc:
             log.error("pin test failed: %s", exc)
-            GLib.timeout_add(SETTLE_MS, self.app._exit, 5)
+            GLib.timeout_add(SETTLE_MS, self.app._exit, self.fail_code)
             return False
         except Exception:
             log.exception("pin test broke")

@@ -21,6 +21,8 @@ HOME = b"<!doctype html><title>home</title><p>Welcome</p>"
 FRAMES = (b"<!doctype html><title>frames</title>"
           b"<a id=top href='/dest.html?fbclid=abc&k=1'>top</a>"
           b"<iframe id=f src=/inner.html></iframe>")
+TALL = (b"<!doctype html><title>tall</title><body style='margin:0'>"
+        b"<div style='height:6000px'>tall page</div>")
 INNER = b"<!doctype html><title>inner</title><a id=l href='/dest2.html?fbclid=zzz'>in</a>"
 
 
@@ -43,6 +45,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return
         if self.path.startswith("/frames"):
             self._send(FRAMES)
+            return
+        if self.path.startswith("/tall"):
+            self._send(TALL)
             return
         if self.path.startswith("/inner"):
             self._send(INNER)

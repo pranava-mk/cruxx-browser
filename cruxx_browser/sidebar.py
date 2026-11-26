@@ -11,13 +11,17 @@ gi.require_version("Gdk", "3.0")
 gi.require_version("Pango", "1.0")
 from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
 
-from . import motion, spaces, store  # noqa: E402
+from . import motion, sidefold, spaces, store  # noqa: E402
 from .pager import Pager  # noqa: E402
 from .pins import unread_count  # noqa: E402
-from .widgets import Glyph, Mark, letter_for, track_hover, track_press  # noqa: E402
+from .widgets import Glyph, Mark, letter_for, rounded_path, track_hover, track_press  # noqa: E402
 
-SIDE_WIDTH = 232
+SIDE_WIDTH = sidefold.DEFAULT_WIDTH
 SIDE_PAD = 10
+# The strip of icons has less room at each side.
+ICON_PAD = 8
+GRIP_WIDTH = 4
+READ_ALPHA = 0.10
 ROW_HEIGHT = 28
 ROOMY_HEIGHT = 36
 ROW_GAP = 2
@@ -93,6 +97,9 @@ class TabRow(Gtk.EventBox):
         make_source(self, win, tab)
         make_dest(self, win, False, tab, horizontal=width != -1)
         self._entry = None
+        self.icons = False
+        self.fraction = 0.0
+        self._metrics = metrics
         context = self.get_style_context()
         context.add_class("cruxx-row")
         box = Gtk.Box(spacing=metrics["gap"])
@@ -143,6 +150,8 @@ class TabRow(Gtk.EventBox):
         track_press(self)
         self.connect("button-press-event", self._on_press)
         track_hover(self, self._on_hover)
+        # "Show how far you have read": the fill is drawn over the row.
+        self.connect_after("draw", self._draw_read)
         self.close.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
         self._shown = None
         self.show_all()
@@ -154,9 +163,40 @@ class TabRow(Gtk.EventBox):
         if self._live and self.win.store.settings["tabs_address"]:
             self.update(self._live)
 
+    def set_icons(self, on):
+        """Show only the mark (the strip of icons), or the mark and the title."""
+        on = bool(on)
+        if on == self.icons:
+            return
+        self.icons = on
+        self.label.set_visible(not on)
+        self.close.set_visible(not on)
+        self.box.set_halign(Gtk.Align.CENTER if on else Gtk.Align.FILL)
+        self.box.set_margin_start(0 if on else self._metrics["lead"])
+        self.box.set_margin_end(0 if on else self._metrics["trail"])
+        if on:
+            self.num.set_visible(False)
+        self._shown = None
+        self.update(self._live)
+
+    def _draw_read(self, widget, cr):
+        """Fill the row from the left in proportion to how far the page is read."""
+        if self.fraction <= 0:
+            return False
+        width, height = widget.get_allocated_width(), widget.get_allocated_height()
+        color = widget.get_style_context().get_color(widget.get_state_flags())
+        cr.save()
+        rounded_path(cr, 0, 0, width, height, 9)
+        cr.clip()
+        cr.rectangle(0, 0, width * self.fraction, height)
+        cr.set_source_rgba(color.red, color.green, color.blue, READ_ALPHA)
+        cr.fill()
+        cr.restore()
+        return False
+
     def set_number(self, number):
         """Show NUMBER (1 to 9) before the mark, or hide the number if it is 0."""
-        self.num.set_visible(bool(number))
+        self.num.set_visible(bool(number) and not self.icons)
         if number:
             self.num.set_text(str(number))
 
@@ -250,6 +290,10 @@ class TabRow(Gtk.EventBox):
                    and store.host_of(tab.url))
         shown = address or tab.title
         dim = bool(settings["tabs_sleep_dim"] and tab.asleep and not live)
+        fraction = tab.read_fraction if live and settings["tabs_reading"] else 0.0
+        if fraction != self.fraction:
+            self.fraction = fraction
+            self.queue_draw()
         state = (shown, tab.favicon, tab.url, live, tab.private, tab.blocked_popups,
                  paired, tab.floating, tab.playing, tab.muted, glyph, dim)
         if state == self._shown:
@@ -259,8 +303,8 @@ class TabRow(Gtk.EventBox):
             self.label.set_text(shown)
         blank = not tab.url or tab.url == "about:blank"
         self.mark.set_visible(not blank)
-        self.float_mark.set_visible(tab.floating)
-        self.audio.set_visible(tab.playing or tab.muted)
+        self.float_mark.set_visible(tab.floating and not self.icons)
+        self.audio.set_visible((tab.playing or tab.muted) and not self.icons)
         self.audio_glyph.set_kind("speaker-muted" if tab.muted else "speaker")
         self.audio.set_tooltip_text("Unmute this tab" if tab.muted else "Mute this tab")
         self.mark.set_content(tab.favicon if glyph == "icon" else None,
@@ -387,10 +431,14 @@ class NewRow(Gtk.EventBox):
         box.set_halign(Gtk.Align.START if wide else Gtk.Align.CENTER)
         plus = Glyph("plus", 15, 9, 1.2)
         box.pack_start(plus, False, False, 0)
+        self.box = box
+        self.wide = wide
+        self.label = None
         if wide:
             self.set_size_request(-1, ROW_HEIGHT)
             box.set_margin_start(SIDE_ROW["lead"])
-            box.pack_start(Gtk.Label(label="New tab"), False, False, 0)
+            self.label = Gtk.Label(label="New tab")
+            box.pack_start(self.label, False, False, 0)
         else:
             self.set_size_request(TOP_PLUS_WIDTH, ROW_HEIGHT)
             self.set_tooltip_text("New tab")
@@ -401,6 +449,15 @@ class NewRow(Gtk.EventBox):
         self.connect("button-press-event", self._on_press)
         track_hover(self)
         self.show_all()
+
+    def set_icons(self, on):
+        """Show only the plus (the strip of icons), or the plus and the words."""
+        if self.label is None:
+            return
+        self.label.set_visible(not on)
+        self.box.set_halign(Gtk.Align.CENTER if on else Gtk.Align.START)
+        self.box.set_margin_start(0 if on else SIDE_ROW["lead"])
+        self.set_tooltip_text("New tab" if on else None)
 
     def _on_press(self, _w, event):
         if event.button in (8, 9):
@@ -573,6 +630,10 @@ class SpaceFoot(Gtk.Box):
         self.set_margin_start(6)
         self.pack_start(self.dot, False, False, 0)
 
+    def set_icons(self, on):
+        """In the strip of icons the foot has no side margin: the button stands alone."""
+        self.set_margin_start(0 if on else 6)
+
     def anchor(self):
         """Return the widget that a popover or menu points at."""
         current = self.win.space_index
@@ -603,6 +664,53 @@ class SpaceFoot(Gtk.Box):
         self._seen_id = space.id
 
 
+class Helm(Gtk.Box):
+    """A row of small buttons: fold the column, back, forward and reload.
+
+    The column has one at its top and the top strip has one. The window gives
+    the state with sync(). A button that can not act is grey.
+    """
+
+    def __init__(self, win):
+        super().__init__(spacing=2)
+        self.win = win
+        self.fold = self._button("fold", "Hide or show the tabs (Ctrl+S)", win.toggle_strip)
+        self.back = self._button("back", "Back", win._back)
+        self.forward = self._button("forward", "Forward", win._forward)
+        self.reload = self._button("reload", "Reload", win.reload_or_stop)
+        self.set_no_show_all(True)
+        self.set_valign(Gtk.Align.CENTER)
+
+    def _button(self, kind, tip, action):
+        button = Gtk.Button()
+        button.set_relief(Gtk.ReliefStyle.NONE)
+        button.set_focus_on_click(False)
+        button.set_can_focus(False)
+        button.get_style_context().add_class("cruxx-door")
+        button.add(Glyph(kind, 26, 11, 1.3))
+        button.set_tooltip_text(tip)
+        button.connect("clicked", lambda *_: action())
+        button.show_all()
+        button.set_no_show_all(True)
+        self.pack_start(button, False, False, 0)
+        return button
+
+    def sync(self, settings, can_back, can_forward, loading, icons):
+        """Show the buttons that the settings keep. In the strip of icons only the fold button stays."""
+        self.set_orientation(Gtk.Orientation.VERTICAL if icons else Gtk.Orientation.HORIZONTAL)
+        self.fold.set_visible(bool(settings["sidebar_fold_button"]))
+        self.back.set_visible(not settings["helm_back_hidden"] and not icons)
+        self.forward.set_visible(not settings["helm_forward_hidden"] and not icons)
+        self.reload.set_visible(not settings["helm_reload_hidden"] and not icons)
+        self.back.set_sensitive(can_back)
+        self.forward.set_sensitive(can_forward)
+        glyph = self.reload.get_child()
+        glyph.set_kind("close" if loading else "reload")
+        self.reload.set_tooltip_text("Stop loading" if loading else "Reload")
+        self.set_visible(any(b.get_visible() for b in
+                             (self.fold, self.back, self.forward, self.reload)))
+
+
 class TabStrip:
     """Holds the left column and the top strip. Only one is shown."""
 
@@ -616,6 +724,13 @@ class TabStrip:
         self.menu_button = menu_button
         self.spacebar = SpaceFoot(win, self)
         self._capsule_src = 0
+        # The column: its width with the divider, if it shows only icons, and
+        # if the user folded it to icons with Ctrl+S.
+        self.width = SIDE_WIDTH
+        self.icons = False
+        self.folded = False
+        self._drag = None
+        self._drag_raw = None
 
         # Left column: scrolled list, then the settings button at the bottom.
         self.pins_flow = Gtk.FlowBox()
@@ -625,7 +740,7 @@ class TabStrip:
         self.pins_flow.set_row_spacing(PIN_GAP)
         self.pins_flow.set_min_children_per_line(1)
         self.pins_flow.set_max_children_per_line(
-            (SIDE_WIDTH - 2 * SIDE_PAD + PIN_GAP) // (PIN_SIZE + PIN_GAP))
+            sidefold.pins_per_line(SIDE_WIDTH, SIDE_PAD, PIN_SIZE, PIN_GAP))
         self.pins_flow.set_halign(Gtk.Align.START)
         self.pins_flow.set_valign(Gtk.Align.START)
         self.pins_flow.set_no_show_all(True)
@@ -635,6 +750,7 @@ class TabStrip:
         make_dest(self.rows_box, win, False, None)
         self.side_new = NewRow(win, True)
         column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        self.column = column
         column.set_margin_start(SIDE_PAD)
         column.set_margin_end(SIDE_PAD)
         column.set_margin_top(12)
@@ -654,6 +770,10 @@ class TabStrip:
         side.set_size_request(SIDE_WIDTH - 1, -1)
         side.get_style_context().add_class("cruxx-sidebar")
         self.side = side
+        self.side_helm = Helm(win)
+        self.side_helm.set_margin_start(SIDE_PAD)
+        self.side_helm.set_margin_top(8)
+        side.pack_start(self.side_helm, False, False, 0)
         side.pack_start(self.left_pager, True, True, 0)
         side.pack_start(self.left_foot, False, False, 0)
         # The name of a space shows for a moment over the foot, after a switch.
@@ -666,6 +786,19 @@ class TabStrip:
         side_over.add(side)
         side_over.add_overlay(self.capsule)
         side_over.set_overlay_pass_through(self.capsule, True)
+        # A thin handle at the inner edge of the column: drag it to set the width.
+        self.grip = Gtk.EventBox()
+        self.grip.set_visible_window(False)
+        self.grip.set_size_request(GRIP_WIDTH, -1)
+        self.grip.set_halign(Gtk.Align.END)
+        self.grip.set_valign(Gtk.Align.FILL)
+        self.grip.add_events(Gdk.EventMask.BUTTON_PRESS_MASK | Gdk.EventMask.BUTTON_RELEASE_MASK
+                             | Gdk.EventMask.BUTTON1_MOTION_MASK)
+        self.grip.connect("realize", self._on_grip_realize)
+        self.grip.connect("button-press-event", self._on_grip_press)
+        self.grip.connect("motion-notify-event", self._on_grip_motion)
+        self.grip.connect("button-release-event", self._on_grip_release)
+        side_over.add_overlay(self.grip)
         divider = Gtk.Box()
         divider.get_style_context().add_class("cruxx-divider")
         divider.set_size_request(1, -1)
@@ -675,7 +808,12 @@ class TabStrip:
         # The column slides in and out when the user hides or shows it.
         self.left = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_RIGHT,
                                  transition_duration=BAR_SLIDE_MS, reveal_child=True)
-        self.left.add(left_box)
+        # This box has no window of its own. It sees the pointer enter and leave
+        # the column, for the setting "Hide the column until the pointer reaches the edge".
+        self.left_events = Gtk.EventBox()
+        self.left_events.set_visible_window(False)
+        self.left_events.add(left_box)
+        self.left.add(self.left_events)
 
         # Top strip: one scrolled row, then the settings button.
         self.top_box = Gtk.Box()
@@ -697,6 +835,9 @@ class TabStrip:
         top_inner.get_style_context().add_class("cruxx-strip")
         top_inner.pack_start(self.top_pager, True, True, 0)
         top_inner.pack_start(self.top_foot, False, False, 0)
+        self.top_helm = Helm(win)
+        self.top_helm.set_margin_start(8)
+        top_inner.pack_start(self.top_helm, False, False, 0)
         self.top_capsule = Gtk.Label()
         self.top_capsule.get_style_context().add_class("cruxx-capsule")
         self.top_capsule.set_no_show_all(True)
@@ -743,9 +884,10 @@ class TabStrip:
         box = Gtk.Box(orientation=(Gtk.Orientation.VERTICAL if left
                                    else Gtk.Orientation.HORIZONTAL))
         if left:
+            pad = ICON_PAD if self.icons else SIDE_PAD
             box.set_spacing(10)
-            box.set_margin_start(SIDE_PAD)
-            box.set_margin_end(SIDE_PAD)
+            box.set_margin_start(pad)
+            box.set_margin_end(pad)
             box.set_margin_top(12)
             box.set_valign(Gtk.Align.START)
         else:
@@ -780,8 +922,7 @@ class TabStrip:
                 flow.set_column_spacing(PIN_GAP)
                 flow.set_row_spacing(PIN_GAP)
                 flow.set_min_children_per_line(1)
-                flow.set_max_children_per_line(
-                    (SIDE_WIDTH - 2 * SIDE_PAD + PIN_GAP) // (PIN_SIZE + PIN_GAP))
+                flow.set_max_children_per_line(self.pins_per_line())
                 flow.set_halign(Gtk.Align.START)
                 flow.set_valign(Gtk.Align.START)
                 for tab in pins:
@@ -793,9 +934,12 @@ class TabStrip:
             for tab in rest:
                 row = TabRow(win, tab, SIDE_ROW)
                 row.set_margin_bottom(ROW_GAP)
+                row.set_icons(self.icons)
                 made.append((row, tab is space.active))
                 rows.pack_start(row, False, False, 0)
-            rows.pack_start(NewRow(win, True), False, False, 0)
+            new = NewRow(win, True)
+            new.set_icons(self.icons)
+            rows.pack_start(new, False, False, 0)
             box.pack_start(rows, False, False, 0)
         else:
             for tab in pins:
@@ -901,6 +1045,109 @@ class TabStrip:
         """Make the top strip shorter (setting "Shorter tab bar")."""
         self.top_inner.set_size_request(-1, COMPACT_HEIGHT if on else TOP_HEIGHT)
 
+    # the column: width, strip of icons, handle
+    def pins_per_line(self):
+        pad = ICON_PAD if self.icons else SIDE_PAD
+        return sidefold.pins_per_line(self.width, pad, PIN_SIZE, PIN_GAP)
+
+    def set_folded(self, folded):
+        """Fold the column to the strip of icons (Ctrl+S with that setting), or unfold it."""
+        self.folded = bool(folded)
+        self.apply_column()
+
+    def apply_column(self):
+        """Give the column the width and the look that the settings and the fold ask for."""
+        settings = self.win.store.settings
+        if self.mode != "left":
+            width, icons = SIDE_WIDTH, False
+        elif self.folded:
+            width, icons = sidefold.ICON_WIDTH, True
+        else:
+            width, icons = sidefold.resolve_width(settings["sidebar_width"],
+                                                  settings["sidebar_narrow_icons"])
+        self.set_column(width, icons)
+
+    def set_column(self, width, icons):
+        """Set the width (with the divider line) and the icons look of the column."""
+        if width != self.width:
+            self.width = width
+            self.side.set_size_request(width - 1, -1)
+        flipped = icons != self.icons
+        self.icons = icons
+        self.pins_flow.set_max_children_per_line(self.pins_per_line())
+        self.grip.set_visible(self.mode == "left" and not self.folded)
+        if not flipped:
+            return
+        pad = ICON_PAD if icons else SIDE_PAD
+        for widget in (self.column,):
+            widget.set_margin_start(pad)
+            widget.set_margin_end(pad)
+        self.left_foot.set_margin_start(pad)
+        self.left_foot.set_orientation(Gtk.Orientation.VERTICAL if icons
+                                       else Gtk.Orientation.HORIZONTAL)
+        self.left_foot.set_spacing(4 if icons else 0)
+        self.spacebar.set_icons(icons)
+        for widget in self.items.values():
+            if isinstance(widget, TabRow):
+                widget.set_icons(icons)
+        self.side_new.set_icons(icons)
+        bar = getattr(self.win, "bm_side", None)
+        if bar is not None:
+            bar.refresh()
+        self.spacebar._shown = None
+        self.win.refresh()
+        self.win.sync_helm()
+
+    def _on_grip_realize(self, grip):
+        window = grip.get_window()
+        if window is not None:
+            window.set_cursor(Gdk.Cursor.new_from_name(grip.get_display(), "col-resize"))
+
+    def _on_grip_press(self, _grip, event):
+        if event.button != 1:
+            return False
+        self._drag = (event.x_root, self.width)
+        self._drag_raw = None
+        return True
+
+    def _on_grip_motion(self, _grip, event):
+        if self._drag is not None:
+            self.drag_to(self._drag[1] + event.x_root - self._drag[0])
+        return True
+
+    def _on_grip_release(self, _grip, event):
+        if event.button == 1 and self._drag is not None:
+            self.end_drag()
+        return True
+
+    def drag_to(self, raw):
+        """The handle is dragged to RAW px. Follow it. Snap to the icons if the setting asks."""
+        self._drag_raw = sidefold.clean_width(raw)
+        width, icons = sidefold.resolve_width(
+            raw, self.win.store.settings["sidebar_narrow_icons"])
+        self.set_column(width, icons)
+
+    def end_drag(self):
+        """The handle is let go. Keep the width."""
+        raw, self._drag, self._drag_raw = self._drag_raw, None, None
+        if raw is not None:
+            self.win.set_option("sidebar_width", raw)
+
+    def sync_helm(self, can_back, can_forward, loading):
+        """Match both rows of buttons to the settings and to the page in front."""
+        settings = self.win.store.settings
+        for helm in (self.side_helm, self.top_helm):
+            helm.sync(settings, can_back, can_forward, loading,
+                      helm is self.side_helm and self.icons)
+
+    def place_top_helm(self, left):
+        """Put the buttons at the left end of the top strip, or before its right end."""
+        box = self.top_inner
+        helm = self.top_helm
+        box.reorder_child(helm, 0 if left else 1)
+        helm.set_margin_start(8 if left else 4)
+        helm.set_margin_end(0 if left else 4)
+
     def rebuild(self):
         """Throw away every row. The next sync makes them again (a row reads its size once)."""
         swipe = getattr(self.win, "swipe", None)
@@ -969,6 +1216,7 @@ class TabStrip:
                     widget.set_margin_end(ROW_GAP)
                 elif not tab.pinned:
                     widget.set_margin_bottom(ROW_GAP)
+                    widget.set_icons(self.icons)
                 widget.pin_state = tab.pinned
                 self.items[tab] = widget
             (pins if tab.pinned else rest).append(self.items[tab])

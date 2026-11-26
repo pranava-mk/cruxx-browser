@@ -58,7 +58,8 @@ class Glyph(Gtk.DrawingArea):
     """A small line icon.
 
     KIND is close, plus, sliders, up, down, bookmark, search, command (a
-    prompt mark), speaker or speaker-muted (a speaker with a cross).
+    prompt mark), speaker or speaker-muted (a speaker with a cross), back,
+    forward, reload or fold (a window with a column at its left).
     """
 
     def __init__(self, kind, size, extent, width=1.4):
@@ -160,6 +161,29 @@ class Glyph(Gtk.DrawingArea):
             cr.stroke()
         elif kind in ("speaker", "speaker-muted"):
             self._draw_speaker(cr, cx, cy, e, kind == "speaker-muted")
+        elif kind in ("back", "forward"):
+            d = -1 if kind == "back" else 1
+            cr.move_to(cx - d * e * 0.45, cy - e * 0.8)
+            cr.line_to(cx + d * e * 0.45, cy)
+            cr.line_to(cx - d * e * 0.45, cy + e * 0.8)
+            cr.stroke()
+        elif kind == "reload":
+            # An open circle with a small arrow head at its end.
+            radius = e * 0.8
+            cr.new_sub_path()
+            cr.arc(cx, cy, radius, -0.3, 1.5 * math.pi)
+            cr.stroke()
+            tip_x, tip_y = cx + radius * math.cos(-0.3), cy + radius * math.sin(-0.3)
+            cr.move_to(tip_x + e * 0.55, tip_y - e * 0.05)
+            cr.line_to(tip_x, tip_y)
+            cr.line_to(tip_x + e * 0.1, tip_y - e * 0.75)
+            cr.stroke()
+        elif kind == "fold":
+            rounded_path(cr, cx - e, cy - e * 0.8, 2 * e, 1.6 * e, 2.5)
+            cr.stroke()
+            cr.move_to(cx - e * 0.3, cy - e * 0.8)
+            cr.line_to(cx - e * 0.3, cy + e * 0.8)
+            cr.stroke()
         return False
 
 

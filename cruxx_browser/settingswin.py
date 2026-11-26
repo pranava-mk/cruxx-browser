@@ -630,6 +630,24 @@ class SettingsWindow(Gtk.Window):
     def _c_tabs_layout(self):
         return choice([("left", "Left"), ("top", "Top")], self.win.side, self.win.set_side)
 
+    def _ticks(self, entries):
+        """Return a row of check boxes. ENTRIES holds (key, text). A tick means shown."""
+        box = Gtk.Box(spacing=18)
+        for key, text in entries:
+            tick = Gtk.CheckButton(label=text)
+            tick.set_active(not self._opt(key))
+            tick.connect("toggled", lambda t, k=key: self._set(k, not t.get_active()))
+            box.pack_start(tick, False, False, 0)
+        return box
+
+    def _c_helm_shown(self):
+        return self._ticks((("helm_back_hidden", "Back"), ("helm_forward_hidden", "Forward"),
+                            ("helm_reload_hidden", "Reload")))
+
+    def _c_foot_shown(self):
+        # The browser has no bookmarks button under the column: only the space button.
+        return self._ticks((("foot_profile_hidden", "Space button"),))
+
     def _c_tabs_sleep(self):
         current = self._opt("sleep_after_min")
         items = [(str(m), SLEEP_TEXT[m]) for m in store.SLEEP_CHOICES]

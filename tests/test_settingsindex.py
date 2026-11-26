@@ -51,7 +51,7 @@ class StructureTest(unittest.TestCase):
 
     def test_every_default_setting_has_a_row(self):
         # Lists of data that other code owns have no row.
-        used = {key for it in index.ITEMS for key in it.keys} | {"keep_awake_hosts", "zoom_by_host"}
+        used = {key for it in index.ITEMS for key in it.keys} | {"keep_awake_hosts", "zoom_by_host", "sidebar_width"}
         for key in store.DEFAULT_SETTINGS:
             with self.subTest(key=key):
                 self.assertIn(key, used)

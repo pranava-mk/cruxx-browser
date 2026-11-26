@@ -10,7 +10,7 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("WebKit2", "4.1")
 from gi.repository import Gdk, Gio, GLib, WebKit2  # noqa: E402
 
-from . import cleanlink, pins, popups, privacy, security, store  # noqa: E402
+from . import cleanlink, pins, popups, privacy, security, sidefold, store  # noqa: E402
 
 log = logging.getLogger(__name__)
 WORLD = "cruxx"
@@ -70,6 +70,8 @@ class Tab:
         self._https_try = None
         # (address, time) of the last link click that the top-frame script saw.
         self._top_click = None
+        # How far the page is scrolled, 0 to 1 (setting "Show how far you have read").
+        self.read_fraction = 0.0
 
     # state
     @property
@@ -157,6 +159,8 @@ class Tab:
         # The click handler exists in the isolated world only, like the forms handler.
         manager.register_script_message_handler_in_world("cruxxClick", WORLD)
         manager.connect("script-message-received::cruxxClick", self._on_click_message)
+        manager.register_script_message_handler_in_world("cruxxRead", WORLD)
+        manager.connect("script-message-received::cruxxRead", self._on_read_message)
         settings = WebKit2.Settings()
         security.apply_settings(settings, win.opts.dev, log)
         security.set_media_click(settings, win.store.settings["media_click"])
@@ -261,6 +265,11 @@ class Tab:
             js_call(read_resource("click.js"), self.click_config()),
             WebKit2.UserContentInjectedFrames.TOP_FRAME,
             WebKit2.UserScriptInjectionTime.START, WORLD, None, None))
+        if self.win.store.settings["tabs_reading"]:
+            self.manager.add_script(WebKit2.UserScript.new_for_world(
+                js_call(read_resource("reading.js"), {"on": True}),
+                WebKit2.UserContentInjectedFrames.TOP_FRAME,
+                WebKit2.UserScriptInjectionTime.START, WORLD, None, None))
         if self.private or self.win.store.settings["privacy_gpc"]:
             # The page world: a site reads navigator.globalPrivacyControl there.
             self.manager.add_script(WebKit2.UserScript.new(
@@ -293,6 +302,32 @@ class Tab:
         self.update_hidden_script()
         self.run_in_world(js_call(read_resource("click.js"), self.click_config()))
 
+    def push_reading(self):
+        """Match this tab to the setting "Show how far you have read" now."""
+        if self.view is None:
+            return
+        on = bool(self.win.store.settings["tabs_reading"])
+        self.update_hidden_script()
+        if not on:
+            self.read_fraction = 0.0
+        self.run_in_world(js_call(read_resource("reading.js"), {"on": on}))
+
+    def _on_read_message(self, _manager, result):
+        """The scroll fraction that the top-frame script reports. Check it. Then show it."""
+        value = result.get_js_value() if hasattr(result, "get_js_value") else result
+        if value is None or not value.is_number():
+            return
+        fraction = sidefold.clean_fraction(value.to_double())
+        if fraction is None or not self.win.store.settings["tabs_reading"]:
+            return
+        self.set_read_fraction(fraction)
+
+    def set_read_fraction(self, fraction):
+        """Keep FRACTION (0 to 1) and show it on the row if this tab is in front."""
+        if fraction != self.read_fraction:
+            self.read_fraction = fraction
+            self.win.strip.update(self, self.win.active)
+
     def apply_dusk(self):
         """Match this tab to the dusk setting now. New pages get the script at start."""
         if self.view is None:
@@ -318,6 +353,7 @@ class Tab:
             if self._https_try and view.get_uri() != self._https_try[0]:
                 self._https_try = None
             self.reader = False
+            self.read_fraction = 0.0
             self.blocked_popups = 0
             self.win.clear_permission_bars(self)
             self.win.passwords.page_started(self)
