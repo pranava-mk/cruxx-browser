@@ -1,51 +1,30 @@
+/* Copyright (c) 2026 Office Commun. MIT License.
+ * Upstream: Sources/Search/Tab.swift:3883-3899 (ScrollRelay.script, copied as it
+ * is). Changed only for this browser: the handler name "cruxxRead" (was
+ * "officeScroll"); the wrapper "function (config) { ... }" (tab.py runs it in the
+ * isolated world "cruxx", top frame only); and the flag "on", so that nothing is
+ * sent while the setting is off. The page is told apart by "__cruxxRead" so that
+ * a second run only changes the flag. Python checks the numbers again
+ * (sidefold.reading_fraction). */
 function (config) {
-  // How far the page is scrolled. Runs in the isolated world "cruxx", in the
-  // top frame only. It sends one number from 0 to 1 (handler "cruxxRead"),
-  // at most once in 100 ms. It runs only while the setting is on.
-  // Python checks the number again.
-  var W = window;
-  if (W.__cruxxRead) { W.__cruxxRead.set(config && config.on); return; }
-  var on = false, queued = false, last = 0;
-
-  function fraction() {
-    var d = document.documentElement, b = document.body;
-    var total = Math.max(d ? d.scrollHeight : 0, b ? b.scrollHeight : 0);
-    var room = total - W.innerHeight;
-    if (!(room > 0)) return 0;
-    var top = W.scrollY || (d ? d.scrollTop : 0) || 0;
-    return Math.min(1, Math.max(0, top / room));
-  }
-
-  function send() {
-    queued = false;
-    last = Date.now();
-    try {
-      W.webkit.messageHandlers.cruxxRead.postMessage(fraction());
-    } catch (e) { /* no handler: do nothing */ }
-  }
-
-  function onScroll() {
-    if (!on || queued) return;
-    queued = true;
-    W.requestAnimationFrame(function () {
-      var wait = 100 - (Date.now() - last);
-      if (wait <= 0) send(); else setTimeout(send, wait);
-    });
-  }
-
-  W.__cruxxRead = {
-    set: function (value) {
-      on = !!value;
-      if (on) send();
+  var on = !!(config && config.on);
+  if (window.__cruxxRead) { window.__cruxxRead.set(on); return; }
+  (function () {
+    var waiting = false;
+    function tell() {
+      if (!on) return;
+      var root = document.documentElement;
+      var y = window.scrollY || root.scrollTop || 0;
+      var ceiling = Math.max(1, (root.scrollHeight || 0) - window.innerHeight);
+      var screens = (root.scrollHeight || 0) / Math.max(1, window.innerHeight);
+      window.webkit.messageHandlers.cruxxRead.postMessage({ y: y, max: ceiling, screens: screens });
     }
-  };
-  on = !!(config && config.on);
-  W.addEventListener("scroll", onScroll, { passive: true, capture: true });
-  if (on) {
-    if (document.readyState === "loading") {
-      document.addEventListener("DOMContentLoaded", send);
-    } else {
-      send();
-    }
-  }
+    window.__cruxxRead = { set: function (value) { on = !!value; tell(); } };
+    window.addEventListener('scroll', function () {
+      if (waiting) return;
+      waiting = true;
+      requestAnimationFrame(function () { waiting = false; tell(); });
+    }, { passive: true });
+    tell();
+  })();
 }

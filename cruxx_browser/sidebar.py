@@ -21,7 +21,9 @@ SIDE_PAD = 10
 # The strip of icons has less room at each side.
 ICON_PAD = 8
 GRIP_WIDTH = 4
-READ_ALPHA = 0.10
+# Upstream: Tab.swift:296 (ReadingFill: the ink at 0.055). The 0.15 s ease of
+# the fill is left out: it would need a timer that runs while the page scrolls.
+READ_ALPHA = 0.055
 ROW_HEIGHT = 28
 ROOMY_HEIGHT = 36
 ROW_GAP = 2
@@ -180,7 +182,11 @@ class TabRow(Gtk.EventBox):
         self.update(self._live)
 
     def _draw_read(self, widget, cr):
-        """Fill the row from the left in proportion to how far the page is read."""
+        """Fill the row from the left in proportion to how far the page is read.
+
+        Upstream: Tab.swift:288-300 (ReadingFill), drawn over the wash of the live row
+        and clipped to its round shape (Side.swift:2581-2588).
+        """
         if self.fraction <= 0:
             return False
         width, height = widget.get_allocated_width(), widget.get_allocated_height()
@@ -671,8 +677,10 @@ class Helm(Gtk.Box):
     the state with sync(). A button that can not act is grey.
     """
 
-    def __init__(self, win):
-        super().__init__(spacing=2)
+    def __init__(self, win, spacing=2):
+        # Upstream: Design.swift:194,199 (4 px between the doors in the column,
+        # 2 px in the top row) and Side.swift:2762 (26 px square button).
+        super().__init__(spacing=spacing)
         self.win = win
         self.fold = self._button("fold", "Hide or show the tabs (Ctrl+S)", win.toggle_strip)
         self.back = self._button("back", "Back", win._back)
@@ -796,7 +804,7 @@ class TabStrip:
         side.set_size_request(SIDE_WIDTH - 1, -1)
         side.get_style_context().add_class("cruxx-sidebar")
         self.side = side
-        self.side_helm = Helm(win)
+        self.side_helm = Helm(win, 4)
         self.side_helm.set_margin_start(SIDE_PAD)
         self.side_helm.set_margin_top(8)
         side.pack_start(self.side_helm, False, False, 0)
@@ -1140,7 +1148,16 @@ class TabStrip:
     def _on_grip_press(self, _grip, event):
         if event.button != 1:
             return False
-        self._drag = (event.x_root, self.width)
+        if event.type == Gdk.EventType.DOUBLE_BUTTON_PRESS:
+            # Upstream: Side.swift:491-495. A double click puts the width back.
+            self._drag = None
+            self.win.set_option("sidebar_width", sidefold.DEFAULT_WIDTH)
+            self.apply_column()
+            return True
+        # Upstream: Side.swift:470. Taken from the strip, as if a little short of
+        # the line: a short pull brings the titles back.
+        start = sidefold.NARROW_LINE - sidefold.STRIP_PULL if self.icons else self.width
+        self._drag = (event.x_root, start)
         self._drag_raw = None
         return True
 

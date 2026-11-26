@@ -43,11 +43,17 @@ class Driver(_Driver):
         plain.load(self.local("c"))
         yield self.loaded(plain, self.local("c"))
         check(plain in first.tabs and win.space_index == 0, "same-tab load moved the tab")
-        # A typed address goes to the space of the rule.
+        # Upstream: SpaceRoutes.swift:19-22. A typed address stays where it is.
+        before = len(second.tabs)
         win.open_in_current(self.local("d"), clean=True)
-        check(win.space_index == 1 and any(t.url.startswith(self.local("d")) or
-                                           t.stored_url == self.local("d")
-                                           for t in second.tabs), "typed address did not move")
+        check(win.space_index == 0 and len(second.tabs) == before, "typed address moved")
+        yield self.loaded(plain, self.local("d"))
+        # A link from another app with a rule opens in the space, not in a small window.
+        win.set_option("links_little", True)
+        win.open_external(self.local("f"))
+        check(not win.littles and win.space_index == 1, "rule did not come before little")
+        win.set_option("links_little", False)
+        win.switch_space(0)
         # Switch off: no move.
         win.set_option("spaces_links", False)
         win.switch_space(0)

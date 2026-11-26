@@ -490,25 +490,22 @@ class Window(Gtk.ApplicationWindow):
         root.pack_start(right, True, True, 0)
         root.pack_start(self.panel, False, False, 0)
         # With "Hide the column until the pointer reaches the edge", the column
-        # lies over the page in this overlay. A thin zone at the edge wakes it.
+        # lies over the page in this overlay. A zone at the edge wakes it.
+        # Upstream: Fold.swift:376-409 (hiddenEdge 28 px, columnDwell 50 ms, grace 65 ms).
         self.edge_overlay = Gtk.Overlay()
         self.edge_overlay.add(root)
-        self.edge_zone = Gtk.EventBox()
-        self.edge_zone.set_visible_window(False)
-        self.edge_zone.set_size_request(sidefold.EDGE_PX, -1)
-        self.edge_zone.set_halign(Gtk.Align.START)
-        self.edge_zone.set_valign(Gtk.Align.FILL)
-        self.edge_zone.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK
-                                  | Gdk.EventMask.LEAVE_NOTIFY_MASK)
-        self.edge_zone.connect("enter-notify-event", self._on_edge, "edge")
-        self.edge_zone.connect("leave-notify-event", self._on_edge, "away")
+        # The pointer is watched in the capture phase: the page still gets
+        # every press at the edge. Upstream lets presses through the band too
+        # (Fold.swift:378-381).
+        self.edge_motion = Gtk.EventControllerMotion.new(self.edge_overlay)
+        self.edge_motion.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        self.edge_motion.connect("motion", self._on_edge_motion)
+        self.edge_motion.connect("leave", lambda *_: self._edge_at(False))
+        self.at_edge = False
         self.strip.left_events.connect("enter-notify-event", self._on_edge, "column")
         self.strip.left_events.connect("leave-notify-event", self._on_edge, "away")
         self.strip.left_events.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK
                                           | Gdk.EventMask.LEAVE_NOTIFY_MASK)
-        self.edge_overlay.add_overlay(self.edge_zone)
-        self.edge_zone.set_no_show_all(True)
-        self.edge_zone.hide()
         self.add(self.edge_overlay)
         self.edge_overlay.show_all()
         self._layout()
@@ -2008,25 +2005,47 @@ class Window(Gtk.ApplicationWindow):
         if not over:
             self._stop_hover_timer()
             self.hover.reset()
-        self.edge_zone.set_visible(over and not self.hover.shown)
         self.strip.set_visible(self.strip_visible or (over and self.hover.shown))
 
     def _on_edge(self, _widget, event, where):
-        """The pointer came to the window edge, onto the column or away from them."""
+        """The pointer came to the window edge, onto the column or away from them.
+
+        Upstream: Fold.swift:793-831 (arrive: out after the dwell; peek: in after the grace).
+        """
         if not self.hides_column():
             return False
         if event.detail == Gdk.NotifyType.INFERIOR or event.mode != Gdk.CrossingMode.NORMAL:
             return False
         if where == "away" and event.type == Gdk.EventType.ENTER_NOTIFY:
             return False
-        action = self.hover.moved(where)
+        self._hover_action(self.hover.moved(where))
+        return False
+
+    def edge_watching(self):
+        """True while the pointer at the window edge can bring the hidden column out."""
+        return self.hides_column() and not self.hover.shown
+
+    def _on_edge_motion(self, _controller, x, _y):
+        """The pointer moved over the window. Only a change of "at the edge" acts."""
+        if self.edge_watching():
+            self._edge_at(x < sidefold.EDGE_PX)
+        elif self.at_edge:
+            self.at_edge = False
+
+    def _edge_at(self, at):
+        if at == self.at_edge:
+            return
+        self.at_edge = at
+        if self.edge_watching():
+            self._hover_action(self.hover.moved("edge" if at else "away"))
+
+    def _hover_action(self, action):
         if action == "cancel":
             self._stop_hover_timer()
         elif action in ("arm_show", "arm_hide"):
             self._stop_hover_timer()
             delay = sidefold.SHOW_MS if action == "arm_show" else sidefold.HIDE_MS
             self._hover_src = GLib.timeout_add(delay, self._on_hover_timer)
-        return False
 
     def _on_hover_timer(self):
         """The one-shot timer ended: slide the column in or out."""
@@ -2293,11 +2312,13 @@ class Window(Gtk.ApplicationWindow):
     def open_external(self, url, first=False):
         """Open URL that another app sent. Rules, the chooser and the little window apply."""
         settings = self.store.settings
-        if settings["links_little_tabs"] and self.go_to_page(url):
-            return
         index = self.rule_space(url)
         if index is not None:
-            self._finish_external(url, index, first)
+            # Upstream: Links.swift:477. A site that a rule sends to a space opens
+            # there, as a tab: no small window, no question.
+            self._finish_external(url, index, first, little=False)
+        elif settings["links_little_tabs"] and self.go_to_page(url):
+            return
         elif settings["links_ask"] and self.spaces_on and len(self.spaces) > 1:
             self.ask_space(lambda i: self._finish_external(url, i, first))
         else:
@@ -2305,8 +2326,8 @@ class Window(Gtk.ApplicationWindow):
                      if settings["spaces_links"] and self.spaces_on else None)
             self._finish_external(url, self.space_index if other is None else other, first)
 
-    def _finish_external(self, url, index, first=False):
-        if self.store.settings["links_little"]:
+    def _finish_external(self, url, index, first=False, little=True):
+        if little and self.store.settings["links_little"]:
             self.open_little(url, index)
         elif index == self.space_index and not first:
             self.open_tab(url)
@@ -2458,10 +2479,14 @@ class Window(Gtk.ApplicationWindow):
             self._popups.discard(tab)
             if tab.view is not view:
                 return False
+            # Upstream: Browser.swift:9222. A pop-up with a size (or with no
+            # tool bar) is a window of its own; Windows.swift:350 gives its size.
             geometry = view.get_window_properties().get_geometry()
             main_width, main_height = self.get_size()
+            screen_width, screen_height = self._screen_size()
             size = linkroutes.asked_size(geometry.width, geometry.height,
-                                         main_width, main_height)
+                                         main_width, main_height,
+                                         screen_width, screen_height)
             if size:
                 window = little.LittleWindow(self, tab, size)
                 self.littles.append(window)
@@ -2484,6 +2509,15 @@ class Window(Gtk.ApplicationWindow):
         view.connect("close", gone)
         GLib.timeout_add_seconds(10, decide)
         return view
+
+    def _screen_size(self):
+        """Return the size of the free area of the screen that shows this window."""
+        display = self.get_display()
+        gdk_window = self.get_window()
+        monitor = (display.get_monitor_at_window(gdk_window) if gdk_window is not None
+                   else display.get_primary_monitor() or display.get_monitor(0))
+        area = monitor.get_workarea()
+        return area.width, area.height
 
     def go_to_page(self, url):
         """Select an open tab that shows URL (ignoring the fragment). Return True if found."""
@@ -2509,18 +2543,20 @@ class Window(Gtk.ApplicationWindow):
         old = self.active
         if (clean and old is not None and old is self.launcher_blank and self._is_blank(old)
                 and self.store.settings["launcher_little"] and security.loadable(url)):
+            # The address field that a launcher raised counts as another app:
+            # a rule of a site comes first, then the small window.
+            # Upstream: SpaceRoutes.swift:13-14 and Links.swift:477.
             self.launcher_blank = None
             index = self.rule_space(url)
-            self.open_little(url, self.space_index if index is None else index)
-            return
-        if clean and old is not None and not old.private and not old.pinned:
-            index = self.rule_space(url)
-            if index is not None and index != self.space_index:
-                # A typed address for a site with a rule. A blank tab goes away.
+            if index is None:
+                self.open_little(url, self.space_index)
+            else:
                 if self._is_blank(old) and len(self.tabs) > 1:
                     self.close_tab(old)
                 self.open_in_space(url, index)
-                return
+            return
+        # Upstream: SpaceRoutes.swift:19-22. An address typed in the window stays
+        # where it is: the rules do not apply to it.
         if self.active is None:
             self.open_tab(url, clean=clean)
         else:

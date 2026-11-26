@@ -37,8 +37,15 @@ class LittleWindow(Gtk.Window):
         super().__init__(title="cruxx browser")
         self.win = win
         self.tab = tab
+        # Upstream: Little.swift:214 (900 by 640) and Little.swift:46 (no smaller
+        # than 420 by 320). A pop-up that a page sized keeps the size it asked for.
         width, height = size or (linkroutes.LITTLE_WIDTH, linkroutes.LITTLE_HEIGHT)
         self.set_default_size(width, height)
+        if size is None:
+            hints = Gdk.Geometry()
+            hints.min_width = linkroutes.LITTLE_MIN_WIDTH
+            hints.min_height = linkroutes.LITTLE_MIN_HEIGHT
+            self.set_geometry_hints(None, hints, Gdk.WindowHints.MIN_SIZE)
         self.host = Gtk.Label(xalign=0, hexpand=True)
         self.host.set_ellipsize(3)
         self.keep = Gtk.Button(label="Keep as tab")

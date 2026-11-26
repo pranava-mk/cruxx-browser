@@ -13,21 +13,22 @@ from cruxx_browser import sidefold, store
 class WidthTest(unittest.TestCase):
     def test_clean_width(self):
         self.assertEqual(sidefold.clean_width(232), 232)
-        self.assertEqual(sidefold.clean_width(10), 52)
-        self.assertEqual(sidefold.clean_width(9000), 420)
-        self.assertEqual(sidefold.clean_width(100.4), 100)
+        self.assertEqual(sidefold.clean_width(10), 176)
+        self.assertEqual(sidefold.clean_width(9000), 440)
+        self.assertEqual(sidefold.clean_width(200.4), 200)
         for bad in (None, "232", True, float("nan"), float("inf"), [1]):
             self.assertIsNone(sidefold.clean_width(bad))
 
-    def test_snap_below_100(self):
-        self.assertEqual(sidefold.resolve_width(99, True), (52, True))
+    def test_snap_below_200(self):
+        self.assertEqual(sidefold.resolve_width(199, True), (52, True))
         self.assertEqual(sidefold.resolve_width(60, True), (52, True))
-        self.assertEqual(sidefold.resolve_width(100, True), (100, False))
+        self.assertEqual(sidefold.resolve_width(200, True), (200, False))
         self.assertEqual(sidefold.resolve_width(300, True), (300, False))
+        self.assertEqual(sidefold.resolve_width(900, True), (440, False))
 
     def test_no_snap_when_off(self):
-        self.assertEqual(sidefold.resolve_width(70, False), (70, False))
-        self.assertEqual(sidefold.resolve_width(5, False), (52, True))
+        self.assertEqual(sidefold.resolve_width(190, False), (190, False))
+        self.assertEqual(sidefold.resolve_width(5, False), (176, False))
 
     def test_bad_width_uses_default(self):
         self.assertEqual(sidefold.resolve_width("x", True), (232, False))
@@ -51,6 +52,20 @@ class FractionTest(unittest.TestCase):
     def test_bad(self):
         for bad in (None, "0.5", True, float("nan"), float("inf"), float("-inf"), {}):
             self.assertIsNone(sidefold.clean_fraction(bad))
+
+
+class ReadingFractionTest(unittest.TestCase):
+    def test_hundredths(self):
+        self.assertEqual(sidefold.reading_fraction(500, 2000), 0.25)
+        self.assertEqual(sidefold.reading_fraction(1, 3), 0.33)
+        self.assertEqual(sidefold.reading_fraction(5000, 2000), 1.0)
+        self.assertEqual(sidefold.reading_fraction(-5, 2000), 0.0)
+        self.assertEqual(sidefold.reading_fraction(10, 0), 0.0)
+
+    def test_bad(self):
+        for bad in (None, "1", True, float("nan"), float("inf")):
+            self.assertIsNone(sidefold.reading_fraction(bad, 100))
+            self.assertIsNone(sidefold.reading_fraction(1, bad))
 
 
 class EdgeHoverTest(unittest.TestCase):
@@ -104,9 +119,9 @@ class EdgeHoverTest(unittest.TestCase):
         self.assertIsNone(hover.fire())
 
     def test_times(self):
-        self.assertEqual(sidefold.EDGE_PX, 6)
-        self.assertEqual(sidefold.SHOW_MS, 150)
-        self.assertEqual(sidefold.HIDE_MS, 400)
+        self.assertEqual(sidefold.EDGE_PX, 28)
+        self.assertEqual(sidefold.SHOW_MS, 50)
+        self.assertEqual(sidefold.HIDE_MS, 65)
 
 
 class StoreKeysTest(unittest.TestCase):
@@ -127,8 +142,8 @@ class StoreKeysTest(unittest.TestCase):
                     store.check_option(key, bad)
 
     def test_width_validation(self):
-        self.assertEqual(store.check_option("sidebar_width", 150), 150)
-        for bad in (10, 421, 150.5, "150", True, None):
+        self.assertEqual(store.check_option("sidebar_width", 300), 300)
+        for bad in (10, 150, 441, 300.5, "150", True, None):
             with self.assertRaises(ValueError):
                 store.check_option("sidebar_width", bad)
 
@@ -143,7 +158,7 @@ class StoreKeysTest(unittest.TestCase):
                     json.dump({"sidebar_width": 9999, "sidebar_hides": "yes",
                                "tabs_reading": True, "toolbar_left": True}, handle)
                 settings = store.Store(read_only=True).settings
-                self.assertEqual(settings["sidebar_width"], 420)
+                self.assertEqual(settings["sidebar_width"], 440)
                 self.assertIs(settings["sidebar_hides"], False)
                 self.assertIs(settings["tabs_reading"], True)
                 self.assertIs(settings["toolbar_left"], True)

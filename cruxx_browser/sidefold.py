@@ -7,18 +7,29 @@ without a display.
 """
 
 # Width of the column, in px, with its divider line.
+# Upstream: Design.swift:251-256 (Metrics.side, sideMin, narrowLine, sideMax).
 DEFAULT_WIDTH = 232
-MIN_WIDTH = 52
-MAX_WIDTH = 420
-# The strip of icons has the least width.
-ICON_WIDTH = MIN_WIDTH
+MIN_WIDTH = 176
+MAX_WIDTH = 440
+# The strip of icons has a fixed width. Upstream: SideIcons.swift:22 (iconColumn).
+ICON_WIDTH = 52
 # A column that is dragged narrower than this becomes the strip of icons.
-SNAP_BELOW = 100
+NARROW_LINE = 200
+# Dragged out of the strip, the drag starts this far short of the line, so a
+# short pull brings the titles back. Upstream: Side.swift:168 (stripPull).
+STRIP_PULL = 24
 
 # The pointer must stay this close to the window edge to bring the column out.
-EDGE_PX = 6
-SHOW_MS = 150
-HIDE_MS = 400
+# Upstream: Fold.swift:376 (Fold.edge, 6) is for a column that Ctrl+S folded.
+# For a column that is hidden for good the band is wider: Fold.swift:382
+# (Fold.hiddenEdge, 28). This setting is the second case.
+EDGE_PX = 28
+# The pointer must rest this long on the edge. Upstream: Fold.swift:409
+# (Fold.columnDwell, 0.05 s).
+SHOW_MS = 50
+# The column goes back in after this grace. Upstream: Fold.swift:393
+# (Fold.grace, 0.065 s).
+HIDE_MS = 65
 
 
 def clean_width(value):
@@ -33,14 +44,14 @@ def clean_width(value):
 def resolve_width(raw, narrow_on):
     """Return (width, icons) for a column that was dragged to RAW px.
 
-    With NARROW_ON, a width under SNAP_BELOW gives the strip of icons.
+    Upstream: Side.swift:174-178 (SideBar.held). With NARROW_ON, a width under
+    NARROW_LINE gives the strip of icons.
     """
-    width = clean_width(raw)
-    if width is None:
-        width = DEFAULT_WIDTH
-    if narrow_on and width < SNAP_BELOW:
+    if clean_width(raw) is None:
+        raw = DEFAULT_WIDTH
+    if narrow_on and raw < NARROW_LINE:
         return ICON_WIDTH, True
-    return width, width <= ICON_WIDTH
+    return clean_width(raw), False
 
 
 def pins_per_line(width, pad, tile, gap):
@@ -55,6 +66,20 @@ def clean_fraction(value):
     if value != value or value in (float("inf"), float("-inf")):
         return None
     return min(1.0, max(0.0, float(value)))
+
+
+def reading_fraction(y, ceiling):
+    """Return the read fraction for a page at Y px of CEILING px, or None if not valid.
+
+    Upstream: Tab.swift:1646-1655 (Tab.scrolled): the fraction is in hundredths.
+    """
+    if clean_fraction(y) is None or clean_fraction(ceiling) is None:
+        return None
+    if y != y or ceiling != ceiling or abs(y) == float("inf") or abs(ceiling) == float("inf"):
+        return None
+    if not ceiling > 0:
+        return 0.0
+    return round(min(1.0, max(0.0, y / ceiling)) * 100) / 100
 
 
 class EdgeHover:

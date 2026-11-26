@@ -344,9 +344,15 @@ class Tab:
     def _on_read_message(self, _manager, result):
         """The scroll fraction that the top-frame script reports. Check it. Then show it."""
         value = result.get_js_value() if hasattr(result, "get_js_value") else result
-        if value is None or not value.is_number():
+        if value is None or not value.is_object():
             return
-        fraction = sidefold.clean_fraction(value.to_double())
+        numbers = []
+        for name in ("y", "max"):
+            item = value.object_get_property(name)
+            if item is None or not item.is_number():
+                return
+            numbers.append(item.to_double())
+        fraction = sidefold.reading_fraction(*numbers)
         if fraction is None or not self.win.store.settings["tabs_reading"]:
             return
         self.set_read_fraction(fraction)

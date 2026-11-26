@@ -556,7 +556,7 @@ class SettingsWindow(Gtk.Window):
         rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         entry = Gtk.Entry(hexpand=True)
         entry.set_max_length(linkroutes.HOST_MAX)
-        entry.set_placeholder_text("example.com or *.example.com")
+        entry.set_placeholder_text("example.com (and its sub-sites)")
         combo = Gtk.ComboBoxText()
         add = Gtk.Button(label="Add")
         form = Gtk.Box(spacing=6)
@@ -607,7 +607,7 @@ class SettingsWindow(Gtk.Window):
         def save(*_args):
             host = linkroutes.clean_host(entry.get_text())
             if host is None:
-                self._say("Type a site name, like example.com or *.example.com.")
+                self._say("Type a site name, like example.com.")
                 return
             space_id = combo.get_active_id()
             current = self._opt("spaces_link_rules")
