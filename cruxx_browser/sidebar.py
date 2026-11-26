@@ -819,13 +819,17 @@ class Helm(Gtk.Box):
         super().__init__(spacing=spacing)
         self.win = win
         self.fold = self._button("fold", "Hide or show the tabs (Ctrl+S)", win.toggle_strip)
-        self.back = self._button("back", "Back", win._back)
-        self.forward = self._button("forward", "Forward", win._forward)
+        self.back = self._button("back", "Back", win._back, lambda: win.show_history_list(True))
+        self.forward = self._button("forward", "Forward", win._forward,
+                                    lambda: win.show_history_list(False))
         self.reload = self._button("reload", "Reload", win.reload_or_stop)
+        # Up here with "Buttons at the top": the foot doors that exist here.
+        self.books = self._button("bookmark", "Bookmarks", win._toggle_bookmarks)
+        self.loads = self._button("download", "Downloads", win._toggle_downloads)
         self.set_no_show_all(True)
         self.set_valign(Gtk.Align.CENTER)
 
-    def _button(self, kind, tip, action):
+    def _button(self, kind, tip, action, alt=None):
         button = Gtk.Button()
         button.set_relief(Gtk.ReliefStyle.NONE)
         button.set_focus_on_click(False)
@@ -834,12 +838,16 @@ class Helm(Gtk.Box):
         button.add(Glyph(kind, 26, 11, 1.3))
         button.set_tooltip_text(tip)
         button.connect("clicked", lambda *_: action())
+        if alt is not None:
+            # A right-click picks from the history (setting "swipe_history").
+            button.connect("button-press-event",
+                           lambda _b, e: e.button == 3 and (alt() or True))
         button.show_all()
         button.set_no_show_all(True)
         self.pack_start(button, False, False, 0)
         return button
 
-    def sync(self, settings, can_back, can_forward, loading, icons):
+    def sync(self, settings, can_back, can_forward, loading, icons, width=None):
         """Show the buttons that the settings keep. In the strip of icons only the fold button stays."""
         self.set_orientation(Gtk.Orientation.VERTICAL if icons else Gtk.Orientation.HORIZONTAL)
         self.fold.set_visible(bool(settings["sidebar_fold_button"]))
@@ -851,8 +859,12 @@ class Helm(Gtk.Box):
         glyph = self.reload.get_child()
         glyph.set_kind("close" if loading else "reload")
         self.reload.set_tooltip_text("Stop loading" if loading else "Reload")
-        self.set_visible(any(b.get_visible() for b in
-                             (self.fold, self.back, self.forward, self.reload)))
+        doors = [self.fold, self.back, self.forward, self.reload]
+        up = bool(width and settings["sidebar_doors_up"] and not icons
+                  and sidefold.doors_fit(width, sum(1 for b in doors if b.get_visible())))
+        self.books.set_visible(up)
+        self.loads.set_visible(up)
+        self.set_visible(any(b.get_visible() for b in doors + [self.books, self.loads]))
 
 
 class AddressEntry(Gtk.Entry):
@@ -1264,6 +1276,8 @@ class TabStrip:
         if width != self.width:
             self.width = width
             self.side.set_size_request(width - 1, -1)
+            if getattr(self, "_helm_state", None):
+                self.sync_helm(*self._helm_state)
         flipped = icons != self.icons
         self.icons = icons
         self.pins_flow.set_max_children_per_line(self.pins_per_line())
@@ -1341,9 +1355,11 @@ class TabStrip:
     def sync_helm(self, can_back, can_forward, loading):
         """Match both rows of buttons to the settings and to the page in front."""
         settings = self.win.store.settings
+        self._helm_state = (can_back, can_forward, loading)
         for helm in (self.side_helm, self.top_helm):
             helm.sync(settings, can_back, can_forward, loading,
-                      helm is self.side_helm and self.icons)
+                      helm is self.side_helm and self.icons,
+                      self.width if helm is self.side_helm else None)
 
     def sync_address(self, shown, width, text):
         """Show or hide the address entries, set the top width and the text."""

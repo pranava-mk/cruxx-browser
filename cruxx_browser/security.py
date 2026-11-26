@@ -43,6 +43,21 @@ def set_smooth(settings, on):
         pass
 
 
+def set_tracking_prevention(ctx, on):
+    """Turn WebKit tracking prevention (ITP) and the third-party cookie block on or off.
+
+    OFF is only for a context that keeps data, and only when the user asks.
+    Upstream: Store.swift:84 (ITP) and :122 (cookie policy: always, or only
+    from the main document domain). The in-memory context of a private tab
+    never gets OFF: call this only for the contexts of all_contexts().
+    """
+    manager = ctx.get_website_data_manager()
+    manager.set_itp_enabled(bool(on))
+    from gi.repository import WebKit2
+    manager.get_cookie_manager().set_accept_policy(
+        WebKit2.CookieAcceptPolicy.NO_THIRD_PARTY if on else WebKit2.CookieAcceptPolicy.ALWAYS)
+
+
 def settings_for(dev):
     """Return the settings table for the DEV flag."""
     table = dict(WEBKIT_SETTINGS)

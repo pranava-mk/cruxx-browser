@@ -149,6 +149,17 @@ class Glyph(Gtk.DrawingArea):
             cr.line_to(cx - e * 0.6, cy + e)
             cr.close_path()
             cr.stroke()
+        elif kind == "download":
+            cr.move_to(cx, cy - e)
+            cr.line_to(cx, cy + e * 0.45)
+            cr.stroke()
+            cr.move_to(cx - e * 0.6, cy - e * 0.15)
+            cr.line_to(cx, cy + e * 0.5)
+            cr.line_to(cx + e * 0.6, cy - e * 0.15)
+            cr.stroke()
+            cr.move_to(cx - e * 0.8, cy + e)
+            cr.line_to(cx + e * 0.8, cy + e)
+            cr.stroke()
         elif kind == "search":
             cr.arc(cx - e * 0.15, cy - e * 0.15, e * 0.7, 0, 2 * math.pi)
             cr.stroke()

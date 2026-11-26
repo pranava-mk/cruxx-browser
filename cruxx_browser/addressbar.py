@@ -22,6 +22,26 @@ LIFT = 30
 # Text 22 high, with 14 of air above and below it. See Omnibox.swift.
 FIELD_HEIGHT = 22 + 2 * 14
 MAX_ROWS = 8
+# On the window, the field top is this part of the window height.
+# Upstream: Omnibox.swift:70 (geometry.size.height * 0.24).
+HIGH = 0.24
+
+
+def field_spot(area, window, offset, on_window, blank):
+    """Return (x, y, width) of the field card inside the page overlay.
+
+    AREA and WINDOW are (width, height). OFFSET is the overlay origin in
+    the window. With ON_WINDOW and a page that is not blank, the card is
+    centred on the whole window and higher up (Settings, the field in the
+    middle of the window). Else it is centred on the page.
+    Upstream: Omnibox.swift:70-72, Browser.swift:534.
+    """
+    if on_window and not blank:
+        width = min(FIELD_WIDTH, max(0, window[0] - 28))
+        return ((window[0] - width) // 2 - offset[0],
+                int(window[1] * HIGH) - offset[1], width)
+    width = min(FIELD_WIDTH, max(200, area[0] - 28))
+    return ((area[0] - width) // 2, max(16, (area[1] - FIELD_HEIGHT) // 2 - LIFT), width)
 
 
 class OfferRow(Gtk.EventBox):
@@ -303,16 +323,50 @@ class AddressPrompt(Prompt):
                                    engine, MAX_ROWS, custom)
         rows = self._site_rows(text, rows)
         # Rows come from bookmarks and history only. No remote suggestions.
-        rows = commands.mix(text, rows, self._available, MAX_ROWS)
+        settings = win.store.settings
+        # Upstream: Browser.swift:8334-8340 (the setting "commandbar" gates the rows).
+        if settings["commandbar"]:
+            rows = commands.mix(text, rows, self._available, MAX_ROWS)
+        else:
+            rows = rows[:MAX_ROWS]
+        rows = self._tab_rows(text, rows)
         for row in rows:
             if row["kind"] in ("search", "site"):
                 row["symbol"] = "search"
                 continue
             if row["kind"] == "command":
                 continue
+            if row["kind"] == "tab":
+                row["letter"] = letter_for(row["url"], row["label"])
+                row["icon"] = row["tab"].favicon
+                continue
             row["letter"] = letter_for(row["url"], row["title"])
             row["icon"] = win.icon_for(row["url"])
         return rows
+
+    def _tab_rows(self, text, rows):
+        """Put the open tabs and pins that match above the rows of a new tab.
+
+        Setting "newtab_arc", a blank tab only. A matching row of the list is
+        not shown twice. A command on top stays on top.
+        Upstream: Browser.swift:8097 and 8124-8134 (offerTabs).
+        """
+        win = self.win
+        if not win.store.settings["newtab_arc"] or not self._blank_tab():
+            return rows
+        front = win.active
+        found = newtab.tab_offers(text, [
+            {"key": t, "label": t.title or store.host_of(t.url), "url": t.url,
+             "pinned": t.pinned, "touched": t.last_active, "front": t is front}
+            for t in win.shown_tabs() if t.private == front.private])
+        if not found:
+            return rows
+        shown = {newtab.identity(o["url"]) for o in found}
+        rest = [r for r in rows if r["kind"] == "command" or not r.get("url")
+                or newtab.identity(r["url"]) not in shown]
+        if rest and rest[0]["kind"] == "command":
+            return [rest[0]] + found + rest[1:]
+        return found + rest
 
     def _site_rows(self, text, rows):
         """Put a site shortcut row first, and site offers after it."""
@@ -356,6 +410,9 @@ class AddressPrompt(Prompt):
 
     def _available(self, command):
         """Return False for a command that needs a page when no page is open."""
+        if command["method"] in ("capture_png", "capture_pdf") \
+                and not self.win.store.settings["pages_capture"]:
+            return False
         if command["needs_page"]:
             tab = self.win.active
             return tab is not None and bool(tab.url)
@@ -364,6 +421,10 @@ class AddressPrompt(Prompt):
     def take(self, offer):
         if offer["kind"] == "command":
             self.win.run_command(offer)
+            return
+        if offer["kind"] == "tab":
+            self.win.hide_prompts()
+            self.win.select_tab(offer["tab"])
             return
         if offer["kind"] == "site":
             self.entry.set_text(offer["word"] + " ")

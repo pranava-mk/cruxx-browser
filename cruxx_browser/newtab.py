@@ -4,6 +4,7 @@ Recent places: the last three places from history that are not open now.
 Home grid: the sites of the Home bookmarks, sixteen at most, four to a row.
 """
 
+import re
 import urllib.parse
 
 # Upstream: Browser.swift:8413 (recentPlaces): three, newest first.
@@ -62,3 +63,65 @@ def home_sites(bookmarks, limit=HOME_MAX):
         if len(out) == limit:
             break
     return out
+
+
+# At most this many open tabs and pins in the field of a new tab.
+# Upstream: Browser.swift:8143-8144.
+OPEN_SHOWN = 3
+PINS_SHOWN = 2
+
+
+def pretty(url):
+    """Return URL as a host and path, without scheme and "www.". Upstream: Address.swift:151."""
+    parts = urllib.parse.urlsplit(url or "")
+    host = parts.hostname
+    if not host:
+        return url or ""
+    bare = host[4:] if host.startswith("www.") else host
+    return bare if parts.path in ("", "/") else bare + parts.path
+
+
+def relevance(label, address, words, whole):
+    """Return how well typed WORDS name a tab: 3, 2, 1 or 0. Upstream: Browser.swift:8171-8182.
+
+    3: the name or address starts with the whole text. 2: every word starts
+    a word of the name or address. 1: every word is somewhere in them.
+    One letter counts only at the start of a word.
+    """
+    name = label.lower()
+    address = pretty(address).lower() if address else ""
+    if name.startswith(whole) or address.startswith(whole):
+        return 3
+    text = name + " " + address
+    parts = [p for p in re.split(r"[^\w]+", text) if p]
+    if all(any(p.startswith(w) for p in parts) for w in words):
+        return 2
+    if len(whole) >= 2 and all(w in text for w in words):
+        return 1
+    return 0
+
+
+def tab_offers(typed, tabs):
+    """Return the open tabs, then the pins, that answer to TYPED. Upstream: Browser.swift:8140-8161.
+
+    TABS is a list of dicts with "key" (any handle), "label", "url",
+    "pinned", "touched" and "front". The best answer is first, and between
+    equals the tab looked at last. The tab in front is not offered.
+    """
+    whole = (typed or "").strip().lower()
+    words = whole.split()
+    if not words:
+        return []
+    scored = []
+    for tab in tabs:
+        if tab["front"] or not tab["url"] or tab["url"] == "about:blank":
+            continue
+        score = relevance(tab["label"], tab["url"], words, whole)
+        if score > 0:
+            scored.append((score, tab["touched"], tab))
+    scored.sort(key=lambda item: (-item[0], -item[1]))
+    matching = [item[2] for item in scored]
+    loose = [t for t in matching if not t["pinned"]][:OPEN_SHOWN]
+    pins = [t for t in matching if t["pinned"]][:PINS_SHOWN]
+    return [{"kind": "tab", "tab": t["key"], "label": t["label"], "title": pretty(t["url"]),
+             "url": t["url"], "pinned": t["pinned"]} for t in loose + pins]

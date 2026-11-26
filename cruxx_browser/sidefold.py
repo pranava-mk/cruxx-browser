@@ -164,3 +164,18 @@ def address_text(url):
     if text.endswith("/") and text.count("/") == 1:
         text = text[:-1]
     return text
+
+
+# One door of the helm row is 26 wide with 4 of air. Upstream: Side.swift:2762, Side.swift:200.
+DOOR = 26 + 4
+
+
+def doors_fit(width, helm_doors, pad=10, doors=2):
+    """Return True if DOORS more doors fit in the helm row of a column WIDTH wide.
+
+    HELM_DOORS is the number of doors that the row has already (fold, back,
+    forward, reload). The bookmarks and downloads doors go up only where they
+    fit; a column too narrow keeps them out. Upstream: Side.swift:205-207
+    (doorsUp) and Side.swift:195-197 (folds).
+    """
+    return width - 2 * pad - helm_doors * DOOR >= doors * DOOR

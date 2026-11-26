@@ -144,6 +144,18 @@ DEFAULT_SETTINGS = {
     "reader_twins": False,
     # Upstream: Prefs.swift:1544 (newtab.recent, off), :1426 (home.grid, on).
     "newtab_recent": False,
+    # Upstream: Prefs.swift:1539 (field.window, off), :1545 (newtab.arc, off),
+    # :1536 (commandbar, on), :1548 (swipe.history, on), :1603 (pages.capture, on).
+    "field_window": False,
+    "newtab_arc": False,
+    "commandbar": True,
+    "swipe_history": True,
+    "pages_capture": True,
+    # Upstream: Prefs.swift:1456 (sites.keep false means protection on). Here the key
+    # says "prevent tracking" and is on, as upstream and as our hardening.
+    "sites_keep": True,
+    # Upstream: Prefs.swift:1372 (sidebar.doorsUp, off).
+    "sidebar_doors_up": False,
     # Upstream: Prefs.swift:1519 (pins.list, off). Folders in rows (pins.folders) are not done.
     "pins_list": False,
     "home_grid": True,
@@ -182,7 +194,7 @@ BOOL_OPTIONS = ("shield_enabled", "restore_session", "sleep_pinned",
                 "links_little", "launcher_little", "tabs_popup_windows", "autoscroll",
                 "notifications_ask", "search_suggest", "tabs_swipe_back_closes",
                 "layout_cards", "layout_cards_full", "address_shown", "sidebar_player", "sites_styles", "float_minimize", "float_leave",
-                "float_away", "reader_twins", "newtab_recent",
+                "float_away", "reader_twins", "newtab_recent", "field_window", "newtab_arc", "commandbar", "swipe_history", "pages_capture", "sites_keep", "sidebar_doors_up",
                 "home_grid", "pins_list")
 # Choice settings: key -> allowed values.
 CHOICES = {"look": theme.LOOKS, "glyph": GLYPHS, "mail_webmail": webmail.PROVIDERS,

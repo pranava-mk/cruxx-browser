@@ -5,20 +5,21 @@ import logging
 import os
 import time
 
+import cairo
 import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 gi.require_version("WebKit2", "4.1")
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango, WebKit2  # noqa: E402
 
-from . import (cleanlink, floatvideo, glass, keymap, linkroutes, little, memory, motion, omnibox,  # noqa: E402
+from . import (capture, cleanlink, floatvideo, glass, histhold, keymap, linkroutes, little, memory, motion, omnibox,  # noqa: E402
                pins, player, popups, power, privacy, reorder, security, shortcuts, sidefold, sitestyles, sleep, spaces, store, tabmenu,
                tabplace, theme, webmail)
 from .bookmarkbar import BookmarkBar  # noqa: E402
 from .downloadbutton import DownloadsButton  # noqa: E402
 from .forms import confirm  # noqa: E402
 from . import passwords as passwords_mod  # noqa: E402
-from .addressbar import (FIELD_HEIGHT, FIELD_WIDTH, LIFT, AddressPrompt,  # noqa: E402
+from .addressbar import (AddressPrompt, field_spot,  # noqa: E402
                          SwitcherPrompt)
 from .sidebar import TabStrip, drop_targets  # noqa: E402
 from .spacepop import SpacePopover  # noqa: E402
@@ -352,6 +353,7 @@ class Window(Gtk.ApplicationWindow):
         self._theme_watcher = theme.Watcher(self._on_theme_changed)
         self.persistent_ctx = create_persistent_context()
         self.ephemeral_ctx = create_ephemeral_context()
+        security.set_tracking_prevention(self.persistent_ctx, self.store.settings["sites_keep"])
         # The contexts of the spaces with their own sign-ins, by space id.
         # A context is made when the first view of its space needs it.
         self.space_ctxs = {}
@@ -523,9 +525,13 @@ class Window(Gtk.ApplicationWindow):
         if widget not in (self.prompt.card, self.switcher.card):
             return False
         area = overlay.get_allocation()
-        width = min(FIELD_WIDTH, max(200, area.width - 28))
-        rect.x = (area.width - width) // 2
-        rect.y = max(16, (area.height - FIELD_HEIGHT) // 2 - LIFT)
+        offset = overlay.translate_coordinates(self, 0, 0) or (0, 0)
+        tab = self.active
+        high = (widget is self.prompt.card and self.store.settings["field_window"]
+                and tab is not None and tab.url not in ("", "about:blank"))
+        rect.x, rect.y, width = field_spot((area.width, area.height),
+                                           (self.get_allocated_width(), self.get_allocated_height()),
+                                           offset, high, False)
         rect.width = width
         rect.height = widget.get_preferred_height_for_width(width)[1]
         return True
@@ -696,7 +702,7 @@ class Window(Gtk.ApplicationWindow):
                     self.strip_visible = True
             if key != "sidebar_width":
                 self._layout()
-        elif key in ("sidebar_fold_button", "helm_back_hidden", "helm_forward_hidden",
+        elif key in ("sidebar_fold_button", "sidebar_doors_up", "helm_back_hidden", "helm_forward_hidden",
                      "helm_reload_hidden"):
             self.sync_helm()
         elif key == "toolbar_left":
@@ -707,6 +713,10 @@ class Window(Gtk.ApplicationWindow):
             self.apply_cards()
         elif key in ("address_shown", "address_width"):
             self.sync_helm()
+        elif key == "sites_keep":
+            # Private tabs keep the protection: their context is not in all_contexts().
+            for ctx in self.all_contexts():
+                security.set_tracking_prevention(ctx, value)
         elif key == "autoscroll":
             for tab in self.all_tabs():
                 tab.push_autoscroll()
@@ -1152,6 +1162,7 @@ class Window(Gtk.ApplicationWindow):
             ctx = create_persistent_context(data, cache)
             ctx.connect("download-started", self._on_download_started)
             ctx.set_spell_checking_enabled(self.store.settings["autocorrect"])
+            security.set_tracking_prevention(ctx, self.store.settings["sites_keep"])
             self._set_proxy(ctx)
             self.space_ctxs[space.id] = ctx
         return ctx
@@ -2965,7 +2976,14 @@ class Window(Gtk.ApplicationWindow):
         shown = self.shown_tabs()
         if not shown:
             return
-        self.select_tab(shown[-1] if number == 9 else shown[min(number - 1, len(shown) - 1)])
+        target = shown[-1] if number == 9 else shown[min(number - 1, len(shown) - 1)]
+        # The number of the pin you are on takes you back to the tab you were on.
+        # Upstream: Browser.swift:6639-6648 (select(index:), tabBefore).
+        if target.pinned and target is self.active:
+            before = [t for t in shown if t is not target]
+            if before:
+                target = max(before, key=lambda t: t.last_active)
+        self.select_tab(target)
 
     # tab callbacks
     def heard(self, tab, noisy):
@@ -3420,6 +3438,84 @@ class Window(Gtk.ApplicationWindow):
             return chosen
         return (GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOWNLOAD)
                 or os.path.expanduser("~/Downloads"))
+
+    def capture_page(self, kind="png"):
+        """Save the page in front as a picture (PNG) or a PDF. Ask where first.
+
+        The dialog confirms before it overwrites a file. Nothing is kept
+        without that answer. Setting "pages_capture" gates it.
+        Upstream: Snap.swift:538 (snap), shortened to the whole page.
+        """
+        tab = self.active
+        if (not self.store.settings["pages_capture"] or tab is None or tab.view is None
+                or self._is_blank(tab)):
+            return False
+        chooser = Gtk.FileChooserNative.new(
+            "Save the page", self, Gtk.FileChooserAction.SAVE, "Save", "Cancel")
+        chooser.set_do_overwrite_confirmation(True)
+        chooser.set_current_name(capture.file_name(kind))
+        try:
+            folder = self.download_folder()
+            os.makedirs(folder, exist_ok=True)
+            chooser.set_current_folder(folder)
+        except OSError as exc:
+            log.warning("capture folder failed: %s", exc)
+
+        def answered(dialog, response):
+            path = dialog.get_filename()
+            dialog.destroy()
+            self.capture_chooser = None
+            if response == Gtk.ResponseType.ACCEPT and path:
+                self.capture_to(tab, kind, capture.with_extension(path, kind))
+
+        chooser.connect("response", answered)
+        self.capture_chooser = chooser
+        chooser.show()
+        return True
+
+    def capture_png(self):
+        return self.capture_page("png")
+
+    def capture_pdf(self):
+        return self.capture_page("pdf")
+
+    def capture_to(self, tab, kind, path):
+        """Write the page of TAB to PATH as KIND. The path is already confirmed."""
+        view = tab.view
+        if view is None:
+            return
+        if kind == "pdf":
+            op = WebKit2.PrintOperation.new(view)
+            settings = Gtk.PrintSettings()
+            settings.set_printer("Print to File")
+            settings.set(Gtk.PRINT_SETTINGS_OUTPUT_URI, GLib.filename_to_uri(path, None))
+            settings.set(Gtk.PRINT_SETTINGS_OUTPUT_FILE_FORMAT, "pdf")
+            op.set_print_settings(settings)
+            op.connect("failed", lambda _o, err: self.toast("Could not save the PDF"))
+            op.connect("finished", lambda _o: self.toast("Saved " + os.path.basename(path)))
+            op.print_()
+            return
+
+        def got(_view, result):
+            try:
+                surface = view.get_snapshot_finish(result)
+                width, height = capture.fit(surface.get_width(), surface.get_height())
+                if not width:
+                    raise ValueError("empty picture")
+                if (width, height) != (surface.get_width(), surface.get_height()):
+                    cut = cairo.ImageSurface(cairo.FORMAT_ARGB32, width, height)
+                    cr = cairo.Context(cut)
+                    cr.set_source_surface(surface, 0, 0)
+                    cr.paint()
+                    surface = cut
+                surface.write_to_png(path)
+                self.toast("Saved " + os.path.basename(path))
+            except (GLib.Error, ValueError, OSError, cairo.Error) as exc:
+                log.warning("capture failed: %s", exc)
+                self.toast("Could not save the picture")
+
+        view.get_snapshot(WebKit2.SnapshotRegion.FULL_DOCUMENT,
+                          WebKit2.SnapshotOptions.NONE, None, got)
 
     def _ask_destination(self, download, directory, suggested, item):
         """Ask where to save. Cancel the download if the user cancels."""
@@ -4102,6 +4198,47 @@ class Window(Gtk.ApplicationWindow):
             self.close_tab(tab, going_back=True)
         elif tab.view.can_go_back():
             tab.view.go_back()
+
+    def history_pages(self, tab, back):
+        """Return (pages, picked) for the history list of TAB, or None.
+
+        Upstream: Tab.swift:3658-3671 (openList).
+        """
+        if not (tab and tab.view):
+            return None
+        flist = tab.view.get_back_forward_list()
+        # WebKit lists the pages next to the current one first. Upstream
+        # wants the back pages from the oldest.
+        near = (flist.get_back_list_with_limit(histhold.LIST_MAX) if back
+                else flist.get_forward_list_with_limit(histhold.LIST_MAX))
+        pages = [(i.get_title() or "", i.get_uri() or "", i) for i in near]
+        found = histhold.stops(list(reversed(pages)), pages, back)
+        return found
+
+    def show_history_list(self, back):
+        """Pick a page from the history of this tab. Upstream: Tab.swift:3658."""
+        tab = self.active
+        if not self.store.settings["swipe_history"]:
+            return False
+        found = self.history_pages(tab, back)
+        if found is None:
+            return False
+        pages, picked = found
+        anchor = self.overlay
+        for helm in (self.strip.side_helm, self.strip.top_helm):
+            button = helm.back if back else helm.forward
+            if button.get_mapped():
+                anchor = button
+                break
+        self.history_popover = histhold.HistoryList(
+            anchor, pages, picked, lambda index: self._go_history(tab, pages[index][2]))
+        self.history_popover.popup()
+        return True
+
+    @staticmethod
+    def _go_history(tab, item):
+        if tab.view:
+            tab.view.go_to_back_forward_list_item(item)
 
     def _forward(self):
         if self.active and self.active.view and self.active.view.can_go_forward():

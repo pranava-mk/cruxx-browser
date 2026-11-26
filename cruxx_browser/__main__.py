@@ -37,7 +37,7 @@ def build_parser():
                                                   "tab-split", "tab-close",
                                                   "blank-field", "address-commands",
                                                   "look-dusk", "look-misc", "browse-misc",
-                                                  "bookmarks-bar", "downloads-button", "switcher", "keywords", "popups", "sidebar-variants", "toolbar-left", "space-routes", "little", "popup-window", "settings-pass-f", "settings-pass-h",
+                                                  "bookmarks-bar", "downloads-button", "switcher", "keywords", "popups", "sidebar-variants", "toolbar-left", "space-routes", "little", "popup-window", "settings-pass-f", "settings-pass-h", "settings-pass-i",
                                                   "settings-tabs", "settings-browsing",
                                                   "privacy-misc", "click-frames"),
                         help=argparse.SUPPRESS)
