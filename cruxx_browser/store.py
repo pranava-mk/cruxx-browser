@@ -13,7 +13,7 @@ import tempfile
 import time
 import urllib.parse
 
-from . import (glass, importer, keymap, linkroutes, panelsites, pins, popups, privacy, security, sidefold, sitesearch, sitestyles, sleep, spaces, tabplace,
+from . import (importer, keymap, linkroutes, panelsites, pins, popups, privacy, security, sidefold, sitesearch, sitestyles, sleep, spaces, tabplace,
                theme, wall, webmail)
 
 log = logging.getLogger(__name__)
@@ -74,9 +74,6 @@ DEFAULT_SETTINGS = {
     "motion_light": False,
     "scrollbars_fade": True,
     "mail_webmail": "none",
-    "window_glass": False,
-    "window_glass_clear": 0.5,
-    "window_glass_grain": 0.2,
     "downloads_dir": "",
     "downloads_ask": False,
     "tabs_new_place": "next",
@@ -182,7 +179,7 @@ BOOL_OPTIONS = ("shield_enabled", "restore_session", "sleep_pinned",
                 "space_buttons", "quit_confirm", "pages_dusk", "sidebar_slides",
                 "fold_loading_line", "tabs_compact", "sidebar_roomy",
                 "tabs_high_contrast", "tabs_pin_counts", "tabs_give", "motion_light",
-                "scrollbars_fade", "window_glass", "downloads_ask", "tabs_front_beside",
+                "scrollbars_fade", "downloads_ask", "tabs_front_beside",
                 "tabs_new_after_last", "tabs_close_goes_back", "tabs_lazy",
                 "tabs_undo_reopens", "tabs_sleep_dim", "tabs_shortcuts", "tabs_address",
                 "tabs_click_address_only", "media_click", "fullscreen_escape_twice",
@@ -209,7 +206,6 @@ CHOICES = {"look": theme.LOOKS, "glyph": GLYPHS, "mail_webmail": webmail.PROVIDE
 ZOOM_CHOICES = (0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0)
 PATH_MAX = 4096
 CUSTOM_MAX = 500
-UNIT_OPTIONS = {"window_glass_clear": 0.5, "window_glass_grain": 0.2}
 NEVER_MAX = 500
 ZOOM_MIN = 0.3
 ZOOM_MAX = 5.0
@@ -331,10 +327,6 @@ def check_option(key, value):
     if key in CHOICES:
         if isinstance(value, str) and value in CHOICES[key]:
             return value
-    elif key in UNIT_OPTIONS:
-        if (isinstance(value, (int, float)) and not isinstance(value, bool)
-                and glass.clean_unit(value, None) is not None):
-            return glass.clean_unit(value, None)
     elif key == "wall":
         if isinstance(value, dict):
             return wall.clean_wall(value)
@@ -574,8 +566,6 @@ class Store:
         for key, allowed in CHOICES.items():
             if isinstance(raw.get(key), str) and raw[key] in allowed:
                 out[key] = raw[key]
-        for key, default in UNIT_OPTIONS.items():
-            out[key] = glass.clean_unit(raw.get(key), default)
         if isinstance(raw.get("shield_enabled"), bool):
             out["shield_enabled"] = raw["shield_enabled"]
         hosts = raw.get("shield_paused_hosts")

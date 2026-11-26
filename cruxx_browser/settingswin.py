@@ -37,7 +37,6 @@ CLOSE_TEXT = {0: "Never", 12: "After 12 hours", 24: "After a day", 168: "After a
 LIT_MS = 1400
 LOOK_TEXT = (("system", "Omarchy theme"), ("light", "Light"), ("dark", "Dark"))
 GLYPH_TEXT = (("icon", "Icon of the site"), ("letters", "A letter"))
-SLIDER_DELAY_MS = 200
 
 
 def _icon(names):
@@ -390,7 +389,7 @@ class SettingsWindow(Gtk.Window):
 
     def _card(self):
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        card.get_style_context().add_class("cruxx-card")
+        card.get_style_context().add_class("cruxx-setcard")
         return card
 
     def _card_of(self, items, scope, page_id=None):
@@ -804,34 +803,6 @@ class SettingsWindow(Gtk.Window):
     def _c_mail_webmail(self):
         return choice([(k, webmail.TITLES[k]) for k in webmail.PROVIDERS],
                       self._opt("mail_webmail"), lambda v: self._set("mail_webmail", v))
-
-    def _slider(self, key):
-        """Return a 0 to 1 slider for the setting KEY. It saves after a short pause."""
-        scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 1, 0.05)
-        scale.set_draw_value(False)
-        scale.set_value(self._opt(key))
-        scale.set_size_request(180, -1)
-        state = {"source": 0}
-
-        def save():
-            state["source"] = 0
-            self._set(key, round(scale.get_value(), 2))
-            return False
-
-        def moved(_scale):
-            if state["source"]:
-                GLib.source_remove(state["source"])
-            state["source"] = GLib.timeout_add(SLIDER_DELAY_MS, save)
-
-        scale.connect("value-changed", moved)
-        scale.connect("destroy", lambda *_: state["source"] and GLib.source_remove(state["source"]))
-        return scale
-
-    def _c_window_glass_clear(self):
-        return self._slider("window_glass_clear")
-
-    def _c_window_glass_grain(self):
-        return self._slider("window_glass_grain")
 
     # Default browser and default mail handler: xdg-settings and xdg-mime.
     @staticmethod

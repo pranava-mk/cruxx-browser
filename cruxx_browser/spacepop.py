@@ -170,7 +170,6 @@ class SpacePopover(Gtk.Popover):
             swatch.set_size_request(20, 20)
             swatch.set_tooltip_text(name)
             swatch.get_style_context().add_class("cruxx-swatch")
-            swatch.get_style_context().add_class("cruxx-gradswatch-%d" % index)
             area = Gtk.DrawingArea()
             area.connect("draw", self._draw_preset, colours)
             swatch.add(area)

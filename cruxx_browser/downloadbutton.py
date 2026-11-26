@@ -39,7 +39,7 @@ class DownloadsButton(Gtk.Button):
         self.set_margin_end(14)
         self.set_tooltip_text("Downloads")
         box = Gtk.Box(spacing=4)
-        box.pack_start(Glyph("down", 18, 12, 1.4), False, False, 0)
+        box.pack_start(Glyph("download-circle", 18, 12, "medium"), False, False, 0)
         self.label = Gtk.Label()
         box.pack_start(self.label, False, False, 0)
         self.add(box)

@@ -14,8 +14,23 @@ import math
 # Spring presets: (response in seconds, damping ratio).
 GLIDE = (0.34, 0.82)
 SETTLE = (0.30, 0.86)
-# Quick is an ease-out over this many seconds.
+# Quick is an ease-out over this many seconds. Upstream: Motion.quick,
+# Design.swift:364 (easeOut 0.14). The CSS uses QUICK_MS.
 QUICK_SECONDS = 0.14
+QUICK_MS = 140
+
+# The other timings of the design, in one table. Each has its upstream cite.
+# Sidebar fold with the "slide" setting: out easeOut 0.26 s, in easeIn 0.22 s
+# (Design.swift:387-431).
+FOLD_OUT_MS = 260
+FOLD_IN_MS = 220
+# The loading ring turns once in 0.85 s (TabBar.swift:2540-2595).
+RING_SECONDS = 0.85
+# The omnibox shakes for 0.5 s, 7 px, 3 swings (Design.swift, Shake).
+SHAKE_SECONDS = 0.5
+SHAKE_PX = 7
+# Pin preview and link bubble fades: 0.12 s (PinPreview.swift:162, StatusLine.swift).
+FADE_SHORT_MS = 120
 
 # A value is at rest inside these limits (in px and px per second).
 REST_DISTANCE = 0.5

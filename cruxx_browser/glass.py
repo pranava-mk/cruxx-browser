@@ -1,8 +1,7 @@
-"""Glass: a see-through frame. Pure numbers, plus the noise tile (cairo only).
+"""The noise tile (grain) for the wash of a space. Cairo only.
 
-GTK has no blur behind a window. The compositor can blur. In Hyprland, set
-decoration:blur and a windowrule for the class cruxx-browser. This module
-gives the alpha of the frame colours and the grain tile.
+The window is always opaque. The Glass setting is gone. This module keeps
+only the grain tile that the space gradients use.
 """
 
 import os
@@ -13,29 +12,6 @@ import tempfile
 TILE = 96
 GRAIN_STEPS = 10
 _SAFE_URI = re.compile(r"file://[A-Za-z0-9/._%~+-]+")
-
-
-def clean_unit(value, default):
-    """Return VALUE as a float from 0 to 1, or DEFAULT if it is not a number."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return default
-    if value != value or value in (float("inf"), float("-inf")):
-        return default
-    return round(min(1.0, max(0.0, float(value))), 2)
-
-
-def frame_alpha(clear):
-    """Return the alpha of the frame colours for the Transparency value CLEAR (0 to 1).
-
-    Clear 0 keeps the colour of the space. Clear 1 leaves 10 percent, so the
-    text stays readable.
-    """
-    return round(1.0 - 0.9 * clean_unit(clear, 0.5), 3)
-
-
-def grain_step(grain):
-    """Return GRAIN (0 to 1) as a whole step from 0 to GRAIN_STEPS."""
-    return int(round(clean_unit(grain, 0.2) * GRAIN_STEPS))
 
 
 def safe_uri(uri):

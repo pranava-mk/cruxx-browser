@@ -14,8 +14,14 @@ from .pinfolderrow import FolderRow  # noqa: E402
 
 
 class GroupRow(FolderRow):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # A group has the chevron only (upstream TabGroups.swift:205).
+        self.folder_glyph.hide()
+        self.folder_glyph.set_no_show_all(True)
+
     def update(self, group, depth=0):
-        self.arrow.set_text("▸" if group["collapsed"] else "▾")
+        self.arrow.set_kind("forward" if group["collapsed"] else "down")
         self.label.set_text(group["name"])
         context = self.label.get_style_context()
         for index in range(1, len(spaces.COLOURS)):

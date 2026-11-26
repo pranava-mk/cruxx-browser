@@ -48,6 +48,8 @@ class LittleWindow(Gtk.Window):
             self.set_geometry_hints(None, hints, Gdk.WindowHints.MIN_SIZE)
         self.host = Gtk.Label(xalign=0, hexpand=True)
         self.host.set_ellipsize(3)
+        # Site name: 12.5 medium muted. Header height 34 (Little.swift:548,563).
+        self.host.get_style_context().add_class("cruxx-little-host")
         self.keep = Gtk.Button(label="Keep as tab")
         self.keep.connect("clicked", lambda *_: win.keep_little(self))
         close = Gtk.Button()
@@ -56,6 +58,7 @@ class LittleWindow(Gtk.Window):
         close.connect("clicked", lambda *_: win.close_little(self))
         bar = Gtk.Box(spacing=6)
         bar.set_border_width(4)
+        bar.set_size_request(-1, 34)
         bar.pack_start(self.host, True, True, 4)
         bar.pack_start(self.keep, False, False, 0)
         bar.pack_start(close, False, False, 0)

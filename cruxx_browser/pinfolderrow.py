@@ -10,6 +10,7 @@ gi.require_version("Pango", "1.0")
 from gi.repository import GLib, Gtk, Pango  # noqa: E402
 
 from . import pinfolders  # noqa: E402
+from .widgets import Glyph  # noqa: E402
 
 INDENT = 12
 
@@ -27,10 +28,13 @@ class FolderRow(Gtk.EventBox):
         box = Gtk.Box(spacing=8)
         box.set_margin_start(10)
         box.set_margin_end(7)
-        self.arrow = Gtk.Label()
+        # Upstream: PinFolderViews.swift (chevron.right 9 semibold, folder icon).
+        self.arrow = Glyph("forward", 12, 9, "semibold")
+        self.folder_glyph = Glyph("folder", 15, 12, "medium")
         self.label = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
         self.label.get_style_context().add_class("cruxx-title")
         box.pack_start(self.arrow, False, False, 0)
+        box.pack_start(self.folder_glyph, False, False, 0)
         box.pack_start(self.label, True, True, 0)
         self.add(box)
         self.connect("button-press-event", self._on_press)
@@ -38,7 +42,7 @@ class FolderRow(Gtk.EventBox):
         self.show_all()
 
     def update(self, folder, depth):
-        self.arrow.set_text("▸" if folder["collapsed"] else "▾")
+        self.arrow.set_kind("forward" if folder["collapsed"] else "down")
         self.label.set_text(folder["name"])
         self.set_margin_start(depth * INDENT)
 

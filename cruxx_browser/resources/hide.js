@@ -2,9 +2,12 @@
 (function () {
   "use strict";
   if (window.__cruxxPick) { window.__cruxxPick.stop(); }
+  // The red of the theme. The browser puts a "#rrggbb" value in place of the token.
+  var red = "__CRUXX_RED__";
+  var tint = [1, 3, 5].map(function (i) { return parseInt(red.slice(i, i + 2), 16); }).join(",");
   var box = document.createElement("div");
   box.style.cssText = "position:fixed;pointer-events:none;z-index:2147483647;" +
-    "outline:2px solid #f7768e;background:rgba(247,118,142,.2);display:none";
+    "outline:2px solid " + red + ";background:rgba(" + tint + ",.2);display:none";
   document.documentElement.appendChild(box);
   var current = null;
   var plain = /^[A-Za-z_][A-Za-z0-9_-]*$/;

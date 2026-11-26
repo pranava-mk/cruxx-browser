@@ -17,7 +17,7 @@ from .pinfolderrow import INDENT, FolderRow  # noqa: E402
 from .tabgrouprow import GroupRow  # noqa: E402
 from . import tabgroups  # noqa: E402
 from .pins import unread_count  # noqa: E402
-from .widgets import Glyph, Mark, letter_for, rounded_path, track_hover, track_press  # noqa: E402
+from .widgets import Glyph, Mark, blend, letter_for, rounded_path, track_hover, track_press  # noqa: E402
 
 SIDE_WIDTH = sidefold.DEFAULT_WIDTH
 SIDE_PAD = 10
@@ -124,7 +124,7 @@ class TabRow(Gtk.EventBox):
         self.close.set_visible_window(True)
         self.close.set_size_request(15, 15)
         self.close.set_valign(Gtk.Align.CENTER)
-        self.close.add(Glyph("close", 15, 5, 1.3))
+        self.close.add(Glyph("close", 15, 8, "semibold"))
         self.close.get_style_context().add_class("cruxx-close")
         self.close.connect("button-press-event", self._on_close_press)
         box.pack_start(self.num, False, False, 0)
@@ -136,7 +136,7 @@ class TabRow(Gtk.EventBox):
         self.audio.set_visible_window(False)
         self.audio.set_size_request(15, 15)
         self.audio.set_valign(Gtk.Align.CENTER)
-        self.audio_glyph = Glyph("speaker", 15, 11, 1.2)
+        self.audio_glyph = Glyph("speaker", 15, 8, "regular")
         self.audio.add(self.audio_glyph)
         # The slot has no_show_all, so show_all does not reach the glyph.
         # Show the glyph here. The slot alone then controls what shows.
@@ -155,8 +155,9 @@ class TabRow(Gtk.EventBox):
         track_press(self)
         self.connect("button-press-event", self._on_press)
         track_hover(self, self._on_hover)
-        # "Show how far you have read": the fill is drawn over the row.
-        self.connect_after("draw", self._draw_read)
+        # "Show how far you have read": the fill is drawn on the row ground,
+        # under the mark and the title. It is solid, so it must not cover them.
+        self.connect("draw", self._draw_read)
         self.close.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
         self._shown = None
         self.show_all()
@@ -193,15 +194,24 @@ class TabRow(Gtk.EventBox):
         if self.fraction <= 0:
             return False
         width, height = widget.get_allocated_width(), widget.get_allocated_height()
-        color = widget.get_style_context().get_color(widget.get_state_flags())
+        context = widget.get_style_context()
+        color = context.get_color(widget.get_state_flags())
+        # Draw the CSS ground first, then the fill, then the children.
+        Gtk.render_background(context, cr, 0, 0, width, height)
+        Gtk.render_frame(context, cr, 0, 0, width, height)
         cr.save()
         rounded_path(cr, 0, 0, width, height, 9)
         cr.clip()
         cr.rectangle(0, 0, width * self.fraction, height)
-        cr.set_source_rgba(color.red, color.green, color.blue, READ_ALPHA)
+        # A solid colour: the ink blended over the row, not see-through.
+        fill = blend(widget, color, READ_ALPHA)
+        cr.set_source_rgba(fill.red, fill.green, fill.blue, 1)
         cr.fill()
         cr.restore()
-        return False
+        child = widget.get_child()
+        if child is not None:
+            widget.propagate_draw(child, cr)
+        return True
 
     def set_number(self, number):
         """Show NUMBER (1 to 9) before the mark, or hide the number if it is 0."""
@@ -316,6 +326,8 @@ class TabRow(Gtk.EventBox):
         self.audio.set_visible((tab.playing or tab.muted) and not self.icons)
         self.audio_glyph.set_kind("speaker-muted" if tab.muted else "speaker")
         self.audio.set_tooltip_text("Unmute this tab" if tab.muted else "Mute this tab")
+        # The mark dims in the mark, as for pins (Upstream: Icons.swift:792).
+        self.mark.set_dim(dim)
         self.mark.set_content(tab.favicon if glyph == "icon" else None,
                               letter_for(tab.url, tab.title))
         context = self.get_style_context()
@@ -339,7 +351,7 @@ class PinTile(Gtk.EventBox):
         make_source(self, win, tab)
         make_dest(self, win, True, tab, horizontal=True)
         self.get_style_context().add_class("cruxx-pin")
-        self.mark = Mark(16, plain=True, letter_px=12)
+        self.mark = Mark(16)
         # The unread count hangs from the top right corner of the mark.
         self.badge = Gtk.Label()
         self.badge.get_style_context().add_class("cruxx-badge-pin")
@@ -469,9 +481,8 @@ class PlayerRow(Gtk.EventBox):
         eb.set_visible_window(False)
         eb.set_size_request(15, 15)
         eb.set_valign(Gtk.Align.CENTER)
-        eb.add(Glyph(kind, 15, 7 if kind == "close" else 8, 1.3))
+        eb.add(Glyph(kind, 15, 8 if kind == "close" else 10, "semibold" if kind == "close" else "regular"))
         eb.set_tooltip_text(tip)
-        eb.get_style_context().add_class("cruxx-playbtn")
         eb.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
 
         def pressed(_w, event):
@@ -574,7 +585,7 @@ class NewRow(Gtk.EventBox):
         context.add_class("cruxx-new")
         box = Gtk.Box(spacing=SIDE_ROW["gap"])
         box.set_halign(Gtk.Align.START if wide else Gtk.Align.CENTER)
-        plus = Glyph("plus", 15, 9, 1.2)
+        plus = Glyph("plus", 15, 10, "medium")
         box.pack_start(plus, False, False, 0)
         self.box = box
         self.wide = wide
@@ -700,6 +711,7 @@ class SpaceDot(Gtk.EventBox):
             kind = (Gtk.StackTransitionType.SLIDE_LEFT if step > 0
                     else Gtk.StackTransitionType.SLIDE_RIGHT)
         self.stack.set_transition_type(Gtk.StackTransitionType.NONE if first else kind)
+        # Upstream: Spaces.swift:943 (symbol swap easeOut 0.22 s).
         self.stack.set_transition_duration(motion.ms(220))
         self.stack.set_visible_child(child)
         if not self.stack.get_transition_running():
@@ -838,7 +850,7 @@ class Helm(Gtk.Box):
         button.set_focus_on_click(False)
         button.set_can_focus(False)
         button.get_style_context().add_class("cruxx-door")
-        button.add(Glyph(kind, 26, 11, 1.3))
+        button.add(Glyph(kind, 26, 11, "medium"))
         button.set_tooltip_text(tip)
         button.connect("clicked", lambda *_: action())
         if alt is not None:
@@ -1184,7 +1196,7 @@ class TabStrip:
         box.set_valign(Gtk.Align.CENTER if not left else Gtk.Align.START)
         if left:
             box.set_margin_top(80)
-        plus = Glyph("plus", 26, 16, 1.4)
+        plus = Glyph("plus", 26, 12, "medium")
         plus.get_style_context().add_class("cruxx-newpage")
         label = Gtk.Label(label="New space")
         label.get_style_context().add_class("cruxx-newpage")

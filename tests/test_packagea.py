@@ -92,23 +92,11 @@ class LookTest(unittest.TestCase):
         self.assertEqual(theme.apply_look(dark, "light")["mode"], "light")
         self.assertEqual(theme.apply_look(theme.LIGHT, "dark")["mode"], "dark")
 
-    def test_css_glass(self):
-        css = theme.css(theme.FALLBACK, {"alpha": 0.5, "grain": "file:///tmp/g.png"})
-        self.assertIn("window.glass", css)
-        self.assertIn("g.png", css)
-        bad = theme.css(theme.FALLBACK, {"alpha": 0.5, "grain": 'file:///x");evil'})
-        self.assertNotIn("evil", bad)
-        self.assertNotIn("window.glass", theme.css(theme.FALLBACK))
+    def test_css_has_no_glass(self):
+        self.assertNotIn("glass", theme.css(theme.FALLBACK))
 
 
 class GlassTest(unittest.TestCase):
-    def test_numbers(self):
-        self.assertEqual(glass.frame_alpha(0), 1.0)
-        self.assertEqual(glass.frame_alpha(1), 0.1)
-        self.assertEqual(glass.clean_unit("x", 0.3), 0.3)
-        self.assertEqual(glass.clean_unit(7, 0.3), 1.0)
-        self.assertEqual(glass.grain_step(0), 0)
-
     def test_tile(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = glass.make_grain(tmp, 3)
@@ -143,9 +131,8 @@ class SmallTest(unittest.TestCase):
 class OptionTest(unittest.TestCase):
     def test_check(self):
         self.assertEqual(store.check_option("look", "dark"), "dark")
-        self.assertEqual(store.check_option("window_glass_clear", 0.25), 0.25)
         for key, bad in (("look", "x"), ("glyph", 1), ("mail_webmail", "evil"),
-                         ("window_glass_grain", "a"), ("window_glass_grain", True),
+                         ("window_glass_grain", 0.2), ("window_glass", True),
                          ("quit_confirm", "yes")):
             with self.assertRaises(ValueError):
                 store.check_option(key, bad)
@@ -156,7 +143,7 @@ class OptionTest(unittest.TestCase):
             os.makedirs(os.path.join(tmp, "c", "cruxx-browser"))
             with open(os.path.join(tmp, "c", "cruxx-browser", "settings.json"), "w") as f:
                 json.dump({"look": "x", "glyph": "letters", "window_glass_clear": 9,
-                           "tabs_compact": "no"}, f)
+                           "window_glass": True, "tabs_compact": "no"}, f)
             old = os.environ.get("XDG_CONFIG_HOME"), os.environ.get("XDG_DATA_HOME")
             os.environ["XDG_CONFIG_HOME"] = os.path.join(tmp, "c")
             os.environ["XDG_DATA_HOME"] = os.path.join(tmp, "d")
@@ -168,8 +155,10 @@ class OptionTest(unittest.TestCase):
                         os.environ.pop(k, None)
                     else:
                         os.environ[k] = v
-            self.assertEqual((got["look"], got["glyph"], got["window_glass_clear"],
-                              got["tabs_compact"]), ("system", "letters", 1.0, False))
+            self.assertEqual((got["look"], got["glyph"], got["tabs_compact"]),
+                             ("system", "letters", False))
+            for key in ("window_glass", "window_glass_clear", "window_glass_grain"):
+                self.assertNotIn(key, got)
 
     def test_import_entries(self):
         with tempfile.TemporaryDirectory() as tmp:

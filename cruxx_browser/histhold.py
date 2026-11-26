@@ -12,6 +12,8 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, Gtk, Pango  # noqa: E402
 
+from .widgets import Mark, monogram  # noqa: E402
+
 # How long armed before the list. Not used while there is no swipe to hold.
 HOLD = 0.45
 # How far the fingers go up or down for one step through the list.
@@ -20,6 +22,8 @@ STEP = 22
 LIST_MAX = 8
 # A list needs at least this many pages.
 LIST_MIN = 2
+# Size of the mark before each page. Upstream: Stage.swift:44.
+MARK_SIZE = 14
 
 
 def stops(back_pages, forward_pages, back):
@@ -79,7 +83,13 @@ class HistoryList(Gtk.Popover):
             row.set_max_width_chars(36)
             row.set_tooltip_text(url)
             holder = Gtk.EventBox()
-            holder.add(row)
+            # Upstream: Stage.swift:44 (a mark of 14 before the title).
+            line = Gtk.Box(spacing=8)
+            mark = Mark(MARK_SIZE)
+            mark.set_content(self._icon_for(url), monogram(url, title))
+            line.pack_start(mark, False, False, 0)
+            line.pack_start(row, True, True, 0)
+            holder.add(line)
             holder.get_style_context().add_class("cruxx-offer")
             holder.connect("button-press-event", lambda _w, e, i=index: self._pick(i, e))
             self.box.pack_start(holder, False, False, 0)
@@ -88,6 +98,11 @@ class HistoryList(Gtk.Popover):
         self.connect("key-press-event", self._on_key)
         self.box.show_all()
         self._paint()
+
+    def _icon_for(self, url):
+        """Return the favicon of an open tab of the same host, or None."""
+        finder = getattr(self.get_relative_to().get_toplevel(), "icon_for", None)
+        return finder(url) if finder else None
 
     def _paint(self):
         for index, row in enumerate(self.rows):

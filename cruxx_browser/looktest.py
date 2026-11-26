@@ -6,9 +6,8 @@ It exits 0 if all is right and 5 if a check fails.
 """
 
 import logging
-import os
 
-from . import glass, motion, store
+from . import motion
 from .pintest import Driver as BaseDriver
 from .pintest import check
 from .tab import WORLD, Tab
@@ -73,13 +72,6 @@ class Driver(BaseDriver):
               "quit did not ask")
         check(win.confirm_quit(lambda *a: True), "quit refused after yes")
         win.set_option("quit_confirm", False)
-        # Glass: class, grain file in the cache folder
-        win.set_option("window_glass", True)
-        win.set_option("window_glass_grain", 0.5)
-        check(win.get_style_context().has_class("glass"), "no glass class")
-        check(os.path.isfile(glass.grain_path(store.cache_dir(), 5)), "no grain tile")
-        win.set_option("window_glass", False)
-        check(not win.get_style_context().has_class("glass"), "glass class stays")
         # Looks: roomy rows, high contrast, give, compact
         tab = win.open_tab(self.page("a"))
         yield self.loaded(tab, self.page("a"))

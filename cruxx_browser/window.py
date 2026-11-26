@@ -12,7 +12,7 @@ gi.require_version("Gdk", "3.0")
 gi.require_version("WebKit2", "4.1")
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango, WebKit2  # noqa: E402
 
-from . import (capture, cleanlink, floatvideo, glass, histhold, keymap, linkroutes, little, memory, motion, omnibox,  # noqa: E402
+from . import (capture, cleanlink, floatvideo, histhold, keymap, linkroutes, little, memory, motion, omnibox,  # noqa: E402
                pinfolders, pins, player, popups, power, privacy, reorder, security, shortcuts, sidefold, sitestyles, sleep, spacegrad, spaces, store, tabgroups, tabmenu,
                tabplace, theme, webmail)
 from .bookmarkbar import BookmarkBar  # noqa: E402
@@ -36,9 +36,9 @@ UNDO_FOCUS_GRACE_S = 0.5
 # Settings that the link-click script of a tab reads. See Tab.click_config.
 CLICK_KEYS = ("privacy_click_ids", "privacy_https_first", "links_option_split",
               "pins_links_new_tab", "peek_modifier", "split_enabled")
-STATUS_HIDE_MS = 120
-STATUS_FADE_S = 0.12
-PANEL_SLIDE_MS = 190
+# Link bubble: fade 0.12 s and hide delay 0.12 s (StatusLine.swift:150,157).
+STATUS_HIDE_MS = motion.FADE_SHORT_MS
+STATUS_FADE_S = motion.FADE_SHORT_MS / 1000
 ZOOM_STEP = 0.1
 TOAST_MS = 2200
 ESC_TWICE_S = 3.0
@@ -160,7 +160,7 @@ class Panel(Gtk.Revealer):
             self.close()
             return
         self.mode = mode
-        self.set_transition_duration(motion.ms(PANEL_SLIDE_MS))
+        self.set_transition_duration(motion.ms(motion.FOLD_OUT_MS))
         self.title.set_text(mode.capitalize())
         self.clear.set_visible(mode == "history")
         self.search.set_text("")
@@ -169,7 +169,7 @@ class Panel(Gtk.Revealer):
         self.search.grab_focus()
 
     def close(self):
-        self.set_transition_duration(motion.ms(PANEL_SLIDE_MS))
+        self.set_transition_duration(motion.ms(motion.FOLD_IN_MS))
         self.set_reveal_child(False)
 
     def is_open(self):
@@ -285,11 +285,7 @@ class Window(Gtk.ApplicationWindow):
     def __init__(self, app, opts, data):
         super().__init__(application=app, title="cruxx browser")
         self.set_default_size(1200, 800)
-        # An RGBA visual lets the frame be see-through (setting "Glass").
-        screen = self.get_screen()
-        visual = screen.get_rgba_visual() if screen is not None else None
-        if visual is not None and screen.is_composited():
-            self.set_visual(visual)
+        # The window is always opaque: no RGBA visual.
         self.opts = opts
         self.store = data
         self.shield = app.shield
@@ -420,7 +416,7 @@ class Window(Gtk.ApplicationWindow):
         self.menu_button = Gtk.MenuButton()
         self.menu_button.set_relief(Gtk.ReliefStyle.NONE)
         self.menu_button.get_style_context().add_class("cruxx-door")
-        self.menu_button.add(Glyph("sliders", 26, 11, 1.3))
+        self.menu_button.add(Glyph("gear", 26, 12, "medium"))
         self.menu_button.set_tooltip_text("Menu")
         self._build_menu()
         self.strip = TabStrip(self, self.menu_button)
@@ -680,7 +676,7 @@ class Window(Gtk.ApplicationWindow):
         elif key == "space_buttons":
             self.strip.spacebar._shown = None
             self.refresh()
-        elif key in ("look", "window_glass", "window_glass_clear", "window_glass_grain"):
+        elif key == "look":
             self.retheme()
         elif key == "pages_dusk":
             for tab in self.all_tabs():
@@ -1071,7 +1067,7 @@ class Window(Gtk.ApplicationWindow):
                              ("close", lambda *_: self.close_find())):
             button = Gtk.Button()
             button.set_relief(Gtk.ReliefStyle.NONE)
-            button.add(Glyph(kind, 24, 7 if kind == "close" else 8, 1.4))
+            button.add(Glyph(kind, 24, 9, "semibold"))
             button.connect("clicked", action)
             bar.pack_start(button, False, False, 0)
         bar.show_all()
@@ -1082,7 +1078,7 @@ class Window(Gtk.ApplicationWindow):
         screen = Gdk.Screen.get_default()
         provider = Gtk.CssProvider()
         try:
-            provider.load_from_data(theme.css(self.colors, self._glass_spec()).encode("utf-8"))
+            provider.load_from_data(theme.css(self.colors).encode("utf-8"))
         except GLib.Error as exc:
             log.warning("theme CSS rejected: %s", exc.message)
             return
@@ -1094,25 +1090,12 @@ class Window(Gtk.ApplicationWindow):
         Gtk.Settings.get_default().set_property(
             "gtk-application-prefer-dark-theme", self.colors["mode"] == "dark")
 
-    def _glass_spec(self):
-        """Return the glass settings for theme.css, or None while glass is off."""
-        settings = self.store.settings
-        if not settings["window_glass"]:
-            return None
-        uri = None
-        step = glass.grain_step(settings["window_glass_grain"])
-        if step:
-            path = glass.make_grain(store.cache_dir(), step)
-            if path:
-                uri = glass.safe_uri(GLib.filename_to_uri(path, None))
-        return {"alpha": glass.frame_alpha(settings["window_glass_clear"]), "grain": uri}
-
     def dusk_on(self):
         """Return True if pages that stay light get darkened now: setting on, frame dark."""
         return bool(self.store.settings["pages_dusk"] and self.colors["mode"] == "dark")
 
     def retheme(self):
-        """Read the look and the glass again. Paint the window and the pages."""
+        """Read the look again. Paint the window and the pages."""
         self.colors = theme.apply_look(self.omarchy_colors, self.store.settings["look"])
         self._apply_theme()
         self.apply_looks()
@@ -1131,8 +1114,7 @@ class Window(Gtk.ApplicationWindow):
         context = self.get_style_context()
         for name, on in (("roomy", settings["sidebar_roomy"]),
                          ("contrast", settings["tabs_high_contrast"]),
-                         ("give", settings["tabs_give"]),
-                         ("glass", settings["window_glass"])):
+                         ("give", settings["tabs_give"])):
             (context.add_class if on else context.remove_class)(name)
         Gtk.Settings.get_default().set_property(
             "gtk-overlay-scrolling", bool(settings["scrollbars_fade"]))
@@ -1784,7 +1766,7 @@ class Window(Gtk.ApplicationWindow):
         open_button.connect("clicked", lambda *_: self.adopt_peek())
         close_button = Gtk.Button()
         close_button.set_relief(Gtk.ReliefStyle.NONE)
-        close_button.add(Glyph("close", 24, 7, 1.4))
+        close_button.add(Glyph("close", 24, 8, "semibold"))
         close_button.set_tooltip_text("Close (Esc)")
         close_button.connect("clicked", lambda *_: self.close_peek())
         head.pack_start(self.peek_host, True, True, 0)
@@ -1993,7 +1975,7 @@ class Window(Gtk.ApplicationWindow):
         overlay.add(view)
         tuck = Gtk.Button()
         tuck.set_relief(Gtk.ReliefStyle.NONE)
-        tuck.add(Glyph("minus", 22, 9, 1.4))
+        tuck.add(Glyph("minus", 22, 11, "medium"))
         tuck.get_style_context().add_class("cruxx-door")
         tuck.set_halign(Gtk.Align.END)
         tuck.set_valign(Gtk.Align.START)
@@ -3221,7 +3203,9 @@ class Window(Gtk.ApplicationWindow):
 
     def start_hide(self):
         if self.active and self.active.view and self.active.url:
-            self.active.run_in_world(read_resource("hide.js"))
+            # The picker box wears the red of the theme (a validated "#rrggbb").
+            self.active.run_in_world(
+                read_resource("hide.js").replace("__CRUXX_RED__", self.colors["red"]))
             self.active.view.grab_focus()
 
     def hide_selector(self, tab, selector):
@@ -3405,7 +3389,7 @@ class Window(Gtk.ApplicationWindow):
         c = self.colors
         page = (
             "<!doctype html><meta charset=utf-8><title>Connection not private</title>"
-            "<style>body{font:16px sans-serif;background:%s;color:%s;max-width:40em;"
+            "<style>body{font:16px system-ui,\"Adwaita Sans\",sans-serif;background:%s;color:%s;max-width:40em;"
             "margin:4em auto;padding:0 1em}h1{color:%s}code{color:%s}</style>"
             "<h1>Connection not private</h1><p>cruxx browser stopped this page "
             "because it cannot verify the site.</p><p><code>%s</code></p><ul>%s</ul>"

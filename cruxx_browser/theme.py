@@ -5,7 +5,7 @@ import os
 import re
 import tomllib
 
-from . import glass as glass_mod, spaces
+from . import motion, spaces
 
 log = logging.getLogger(__name__)
 
@@ -92,46 +92,75 @@ def apply_look(colors, look):
     return colors
 
 
-# The grey steps of the design. Each one is the text colour at a low alpha
-# over the page colour. Light and dark themes use the same steps.
-# See docs/design-notes.md for the upstream names.
+# The grey steps of the design. Each one is the text colour mixed into a
+# ground colour: a SOLID colour, never a see-through one. Light and dark
+# themes use the same amounts. See docs/design-notes.md for the upstream names.
+# Upstream uses ink opacities. Here each opacity is a blend amount (D6).
+# Each step has two forms: NAME (over the page colour) and NAME_f (over the
+# frame colour of the column, the strip and the rail).
 INK_STEPS = {
     "muted_ink": 0.55,
     "faint_ink": 0.30,
+    "ink70": 0.70,
     "hairline": 0.11,
     "wash": 0.075,
     "hover": 0.045,
     "tile": 0.04,
     "pin_live": 0.10,
+    "close": 0.07,
+    "ring": 0.35,
 }
+# The frame is the page colour with 4 percent of the text colour.
+FRAME_STEP = 0.04
+# Red edge of a refused field: 0.35 of red (Omnibox.swift:164).
+RED_EDGE = 0.35
 
 
-# The quick fade of the design: 140 ms, ease-out. See motion.py.
-QUICK = "140ms ease-out"
+def _channels(colour):
+    return int(colour[1:3], 16), int(colour[3:5], 16), int(colour[5:7], 16)
 
 
-def css(c, glass=None):
+def mix(fg, bg, amount):
+    """Return AMOUNT (0 to 1) of FG over BG as a solid "#rrggbb" colour.
+
+    FG and BG are "#rrggbb". AMOUNT 0 gives BG. AMOUNT 1 gives FG.
+    This replaces every see-through colour: the result hides nothing.
+    """
+    amount = min(1.0, max(0.0, float(amount)))
+    mixed = [round(f * amount + b * (1.0 - amount))
+             for f, b in zip(_channels(fg), _channels(bg))]
+    return "#%02x%02x%02x" % tuple(mixed)
+
+
+def frame_of(c):
+    """Return the frame colour of the colour dict C."""
+    return mix(c["foreground"], c["background"], FRAME_STEP)
+
+
+def steps(c):
+    """Return the solid grey steps of the colour dict C, with the _f forms."""
+    frame = frame_of(c)
+    out = {"frame": frame}
+    for name, amount in INK_STEPS.items():
+        out[name] = mix(c["foreground"], c["background"], amount)
+        out[name + "_f"] = mix(c["foreground"], frame, amount)
+    out["red_edge"] = mix(c["red"], c["background"], RED_EDGE)
+    return out
+
+
+# The quick fade of the design: ease-out. See motion.py.
+QUICK = "%dms ease-out" % motion.QUICK_MS
+
+
+def css(c):
     """Return GTK CSS for colour dict C. All values are validated.
 
-    GLASS is None, or a dict with "alpha" (the alpha of the frame colours,
-    0 to 1) and "grain" (a file: URI of a noise tile, or None).
+    Every colour is solid. Nothing shows through a surface.
     """
     values = dict(c)
-    for name, alpha in INK_STEPS.items():
-        values[name] = "alpha(%s, %s)" % (c["foreground"], alpha)
-    # The column and the strip are a little off the page colour.
+    values.update(steps(c))
     values["quick"] = QUICK
-    values["frame"] = "mix(%s, %s, 0.04)" % (c["background"], c["foreground"])
-    extra = ""
-    if glass:
-        alpha = min(1.0, max(0.0, float(glass["alpha"])))
-        values["frame"] = "alpha(%s, %s)" % (values["frame"], alpha)
-        extra = "window.glass, window.glass .background { background-color: transparent; }\n"
-        uri = glass_mod.safe_uri(glass.get("grain"))
-        if uri:
-            extra += (".glass .cruxx-sidebar, .glass .cruxx-strip "
-                      "{ background-image: url(\"" + uri + "\"); }\n")
-    return _CSS.format(**values) + _space_css(values["frame"], c) + extra
+    return _CSS.format(**values) + _space_css(values["frame"], c)
 
 
 def _space_css(frame, c):
@@ -148,100 +177,132 @@ def _space_css(frame, c):
         strength = spaces.wash_strength(index, dark)
         out.append(
             ".space-{i} .cruxx-sidebar, .space-{i} .cruxx-strip "
-            "{{ background-color: mix({frame}, {colour}, {strength}); }}\n"
+            "{{ background-color: {washed}; }}\n"
             ".tint-{i} {{ color: {colour}; }}\n"
             ".cruxx-spacedot.tint-{i}, .cruxx-spacebtn.tint-{i} "
-            "{{ background-color: alpha({colour}, 0.14); }}\n"
-            ".cruxx-spacedot.tint-{i}.hover {{ background-color: alpha({colour}, 0.24); }}\n"
-            ".cruxx-spacebtn.tint-{i}.live {{ background-color: alpha({colour}, 0.18); }}\n"
+            "{{ background-color: {t14}; }}\n"
+            ".cruxx-spacedot.tint-{i}.hover {{ background-color: {t24}; }}\n"
+            ".cruxx-spacebtn.tint-{i}.live {{ background-color: {t18}; }}\n"
             ".cruxx-swatch.swatch-{i} {{ background-color: {colour}; }}\n".format(
-                i=index, frame=frame, colour=colour, strength=strength))
+                i=index, colour=colour, washed=mix(colour, frame, strength),
+                t14=mix(colour, frame, 0.14), t24=mix(colour, frame, 0.24),
+                t18=mix(colour, frame, 0.18)))
     return "".join(out)
 
 
 _CSS = """
-window, .background {{ background-color: {background}; color: {foreground}; }}
+/* The frame colour by name. The wash of a space blends over it (spacegrad.py). */
+@define-color cruxx_frame {frame};
+/* Fonts: no family is set here. All text uses the GTK system font.
+   Sizes in px are the upstream point sizes. Weights: 400, 500, 600, 700. */
+window, .background {{ background-color: {background}; color: {foreground}; font-size: 13px; }}
 entry {{ background-color: {lighter_background}; color: {light_foreground};
-  border: 1px solid {hairline}; border-radius: 8px; padding: 4px 8px; box-shadow: none; }}
+  border: 1px solid {hairline}; border-radius: 9px; padding: 4px 8px; box-shadow: none;
+  font-size: 12.5px; }}
 entry:focus {{ border-color: {accent}; }}
 button {{ background-image: none; background-color: transparent;
   color: {foreground}; border: 1px solid transparent; border-radius: 8px;
   box-shadow: none; text-shadow: none; }}
 button:hover {{ background-color: {hover}; }}
-.cruxx-panel {{ background-color: {frame}; border-left: 1px solid {hairline}; }}
+button:active, button:checked {{ background-color: {wash}; }}
+/* Focus ring: the upstream selection outline, ink 0.35, as a solid colour. */
+button:focus {{ outline: 1px solid {ring}; outline-offset: -2px; -gtk-outline-radius: 8px; }}
+.cruxx-panel {{ background-color: {frame}; border-left: 1px solid {hairline_f}; }}
 .cruxx-panel list, .cruxx-panel row {{ background-color: transparent; color: {foreground}; }}
 .cruxx-panel row {{ border-radius: 9px; padding: 2px 4px; }}
-.cruxx-panel row:hover {{ background-color: {hover}; }}
+.cruxx-panel row:hover {{ background-color: {hover_f}; }}
 .cruxx-panel row:selected, .cruxx-panel row:selected label {{
-  background-color: {wash}; color: {foreground}; }}
+  background-color: {wash_f}; color: {foreground}; }}
+.cruxx-panel row:focus {{ outline: 1px solid {ring}; outline-offset: -2px; -gtk-outline-radius: 9px; }}
 infobar, infobar box {{ background-color: {lighter_background}; color: {light_foreground}; }}
 infobar button {{ padding: 2px 10px; border-color: {hairline}; }}
 .private label {{ font-style: italic; color: {accent}; }}
 .muted {{ color: {muted_ink}; }}
 .error {{ color: {red}; }}
 progressbar progress {{ background-color: {accent}; }}
-popover, popover box {{ background-color: {background}; color: {foreground}; }}
-menu, .menu {{ background-color: {background}; color: {foreground};
-  border: 1px solid {hairline}; border-radius: 10px; padding: 4px; }}
-menuitem {{ border-radius: 6px; padding: 5px 10px; }}
+/* Popovers, menus and tooltips are opaque. Upstream menu font 13, row 6, panel 12. */
+popover, popover.background, popover box, popover modelbutton {{ background-color: {background};
+  color: {foreground}; }}
+popover.background {{ border: 1px solid {hairline}; border-radius: 12px; }}
+popover modelbutton:hover {{ background-color: {wash}; }}
+menu, .menu, .context-menu {{ background-color: {background}; color: {foreground};
+  border: 1px solid {hairline}; border-radius: 12px; padding: 4px; font-size: 13px; }}
+menuitem {{ border-radius: 6px; padding: 5px 10px; font-size: 13px; }}
 menuitem:hover {{ background-color: {wash}; }}
+tooltip, tooltip.background {{ background-color: {background}; color: {foreground};
+  border: 1px solid {hairline}; border-radius: 8px; font-size: 12px; }}
+tooltip * {{ background-color: transparent; color: {foreground}; }}
+undershoot, overshoot {{ background: none; }}
+scrollbar slider {{ background-color: {muted_ink}; }}
+scrollbar.overlay-indicator:hover trough {{ background-color: {frame}; }}
 
 /* Column and strip */
 .cruxx-sidebar, .cruxx-strip {{ background-color: {frame};
   transition: background-color {quick}; }}
-.cruxx-divider {{ background-color: {hairline}; min-width: 1px; min-height: 1px; }}
+.cruxx-divider {{ background-color: {hairline_f}; min-width: 1px; min-height: 1px; }}
+/* A hover fill on a tab row is instant. Doors fade in QUICK (upstream). */
 .cruxx-row, .cruxx-pin, .cruxx-new, .cruxx-door {{
-  border-radius: 9px; background-color: transparent;
-  transition: background-color {quick}, color {quick}; }}
-.cruxx-addr {{ background-color: {hover}; border: none; border-radius: 8px; box-shadow: none;
-  padding: 0 10px; min-height: 26px; font-size: 12.5px; color: {foreground}; }}
+  border-radius: 9px; background-color: transparent; }}
+.cruxx-door {{ transition: background-color {quick}, color {quick}; }}
+.cruxx-addr {{ background-color: {hover_f}; border: none; border-radius: 9px; box-shadow: none;
+  padding: 0 10px; min-height: 26px; font-size: 12px; color: {foreground}; }}
 .cruxx-row label, .cruxx-new label {{ transition: color {quick}; }}
 .cruxx-row label, .cruxx-new label {{ font-size: 12.5px; color: {muted_ink}; }}
-.cruxx-row.hover {{ background-color: {hover}; }}
-.cruxx-row.hover label {{ color: alpha({foreground}, 0.7); }}
-.cruxx-row.live {{ background-color: {wash}; }}
+.cruxx-title {{ font-size: 12.5px; }}
+.cruxx-row.hover {{ background-color: {hover_f}; }}
+.cruxx-row.hover label {{ color: {ink70}; }}
+.cruxx-row.live {{ background-color: {wash_f}; }}
 .cruxx-row.live label {{ color: {foreground}; }}
 .cruxx-row.private label {{ font-style: italic; }}
-.cruxx-pin {{ background-color: {tile}; color: {muted_ink}; }}
-.cruxx-pin.hover {{ background-color: {hover}; color: alpha({foreground}, 0.7); }}
-.cruxx-pin.live {{ background-color: {pin_live}; color: {foreground}; }}
+/* Pin folder heading: name medium (PinFolderViews.swift:93). */
+.cruxx-folder .cruxx-title {{ font-weight: 500; }}
+.cruxx-pin {{ background-color: {tile_f}; color: {muted_ink}; }}
+.cruxx-pin.hover {{ background-color: {hover_f}; color: {ink70}; }}
+.cruxx-pin.live {{ background-color: {pin_live_f}; color: {foreground}; }}
 .cruxx-new {{ color: {faint_ink}; }}
 .cruxx-new label {{ color: {faint_ink}; }}
-.cruxx-new.hover {{ background-color: {hover}; color: alpha({foreground}, 0.7); }}
-.cruxx-new.hover label {{ color: alpha({foreground}, 0.7); }}
-.cruxx-mark {{ color: {foreground}; }}
-.cruxx-close {{ color: {muted_ink}; background-color: alpha({foreground}, 0.07); border-radius: 50%;
-  opacity: 0; transition: opacity {quick}, background-color {quick}, color {quick}; }}
-.cruxx-row.hover .cruxx-close {{ opacity: 1; }}
+.cruxx-new.hover {{ background-color: {hover_f}; color: {ink70}; }}
+.cruxx-new.hover label {{ color: {ink70}; }}
+/* The close cross keeps its slot. Only its opacity changes (a reveal). */
+.cruxx-close {{ color: {muted_ink}; background-color: transparent; border-radius: 50%;
+  min-width: 15px; min-height: 15px; opacity: 0;
+  transition: opacity {quick}, background-color {quick}, color {quick}; }}
+.cruxx-row.hover .cruxx-close {{ opacity: 1; background-color: {close_f}; }}
 .cruxx-audio {{ color: {muted_ink}; transition: color {quick}; }}
-.cruxx-audio:hover {{ color: alpha({foreground}, 0.7); }}
+.cruxx-audio:hover {{ color: {ink70}; }}
 .cruxx-door {{ color: {muted_ink}; padding: 0; border: none; min-width: 26px;
   min-height: 26px; border-radius: 8px; }}
-.cruxx-door:hover, .cruxx-door:checked {{ background-color: {hover}; color: alpha({foreground}, 0.7); }}
+.cruxx-door:hover, .cruxx-door:checked {{ background-color: {hover_f}; color: {ink70}; }}
+.cruxx-door:active {{ background-color: {wash_f}; color: {foreground}; }}
+.cruxx-door:focus {{ outline: 1px solid {ring}; outline-offset: -2px; -gtk-outline-radius: 8px; }}
+/* Little window header (Little.swift:548). */
+.cruxx-little-host {{ font-size: 12.5px; font-weight: 500; color: {muted_ink}; }}
 /* Pinned tiles lie flush with the rows. */
 flowboxchild {{ padding: 0; margin: 0; border-radius: 9px; }}
 scrolledwindow.cruxx-scroll, scrolledwindow.cruxx-scroll viewport {{ background-color: transparent; }}
 .cruxx-scroll undershoot, .cruxx-scroll overshoot {{ background: none; }}
 
 /* Split panes, split rows and spaces */
-.cruxx-pane {{ border: 2px solid transparent; border-radius: 4px; }}
+.cruxx-pane {{ border: 2px solid transparent; border-radius: 10px; }}
 .cruxx-pane.focus {{ border-color: {accent}; }}
 paned.cruxx-split > separator {{ background-color: {hairline}; min-width: 5px; min-height: 5px; }}
-.cruxx-row.paired {{ border-left: 3px solid {hairline}; border-radius: 3px 9px 9px 3px; }}
+.cruxx-row.paired {{ border-left: 3px solid {hairline_f}; border-radius: 3px 9px 9px 3px; }}
 .cruxx-row.paired.live {{ border-left-color: {accent}; }}
-.cruxx-dropzone {{ background-color: alpha({accent}, 0.10); border: 2px dashed {accent}; }}
+/* The drop zone has an outline and no fill: the page stays visible. */
+.cruxx-dropzone {{ background-color: transparent; border: 2px dashed {accent};
+  border-radius: 10px; }}
 .cruxx-spacedot, .cruxx-spacebtn {{ border-radius: 8px; background-color: transparent;
   color: {muted_ink}; transition: background-color {quick}, color {quick}; }}
-.cruxx-spacedot.hover, .cruxx-spacebtn.hover {{ background-color: {hover};
-  color: alpha({foreground}, 0.7); }}
+.cruxx-spacedot.hover, .cruxx-spacebtn.hover {{ background-color: {hover_f};
+  color: {ink70}; }}
 .cruxx-spacebtn {{ color: {muted_ink}; }}
-.cruxx-spacebtn.live {{ background-color: {wash}; color: {foreground}; }}
+.cruxx-spacebtn.live {{ background-color: {wash_f}; color: {foreground}; }}
 .cruxx-spacedot label, .cruxx-spacebtn label {{ font-size: 12px; font-weight: 500; }}
-.cruxx-player {{ border-radius: 9px; border: 1px solid {hairline};
+.cruxx-player {{ border-radius: 9px; border: 1px solid {hairline_f};
   background-color: transparent; transition: background-color {quick}; }}
-.cruxx-player.hover {{ background-color: {hover}; }}
+.cruxx-player.hover {{ background-color: {hover_f}; }}
 .cruxx-player label {{ font-size: 12.5px; color: {muted_ink}; }}
-.cruxx-player.hover label {{ color: alpha({foreground}, 0.7); }}
+.cruxx-player.hover label {{ color: {ink70}; }}
 .cruxx-tile {{ border-radius: 14px; border: 1px solid {hairline}; background-color: transparent;
   padding: 0 10px; font-size: 12px; color: {muted_ink}; box-shadow: none; }}
 .cruxx-tile:hover {{ background-color: {hover}; }}
@@ -249,11 +310,11 @@ paned.cruxx-split > separator {{ background-color: {hairline}; min-width: 5px; m
 .cruxx-capsule {{ background-color: {background}; border: 1px solid {hairline};
   border-radius: 999px; padding: 5px 9px; font-size: 11.5px; font-weight: 500;
   color: {foreground}; box-shadow: 0 3px 10px alpha(black, 0.10); }}
-.cruxx-bmbar {{ background-color: {frame}; border-bottom: 1px solid {hairline}; }}
+.cruxx-bmbar {{ background-color: {frame}; border-bottom: 1px solid {hairline_f}; }}
 .cruxx-sidebar .cruxx-bmbar {{ border-bottom: none; }}
-.cruxx-bookmark {{ border-radius: 7px; padding: 2px 7px; min-height: 0; min-width: 0;
+.cruxx-bookmark {{ border-radius: 6px; padding: 2px 7px; min-height: 0; min-width: 0;
   background-color: transparent; transition: background-color {quick}; }}
-.cruxx-bookmark:hover {{ background-color: {hover}; }}
+.cruxx-bookmark:hover {{ background-color: {hover_f}; }}
 .cruxx-bookmark label {{ font-size: 12px; color: {muted_ink}; }}
 .cruxx-dlbutton {{ background-color: {background}; border: 1px solid {hairline};
   border-radius: 999px; padding: 4px 9px; min-height: 0; min-width: 0; color: {foreground};
@@ -269,20 +330,25 @@ paned.cruxx-split > separator {{ background-color: {hairline}; min-width: 5px; m
   color: {muted_ink}; }}
 .cruxx-iconpick.picked {{ background-color: {wash}; color: {foreground}; }}
 
-/* Floating things */
-.cruxx-scrim {{ background-color: alpha({background}, 0.74); }}
+/* Floating things. The scrim is opaque: it hides the page behind a prompt. */
+.cruxx-scrim {{ background-color: {background}; }}
+/* The omnibox field and its list: radius 14 (Omnibox.swift:157-216). */
 .cruxx-card {{ background-color: {background}; border: 1px solid {hairline};
   border-radius: 14px; box-shadow: 0 8px 24px alpha(black, 0.10); }}
-.cruxx-peek {{ box-shadow: 0 18px 60px alpha(black, 0.45); }}
+/* The peek page: radius 12 (Peek.swift:240). */
+.cruxx-card.cruxx-peek {{ border-radius: 12px; box-shadow: 0 18px 60px alpha(black, 0.45); }}
 .cruxx-peek-head {{ padding: 4px 8px 4px 14px; border-bottom: 1px solid {hairline}; }}
+/* The tab switcher panel: radius 12 (TabSwitcher.swift:471). */
+.cruxx-card.cruxx-switchcard {{ border-radius: 12px; }}
 .cruxx-pin.floating {{ box-shadow: inset 0 0 0 1px {accent}; }}
-.cruxx-num {{ font-size: 10px; color: {accent}; min-width: 10px; }}
-.cruxx-row.dim {{ opacity: 0.45; }}
-.cruxx-row.dim.hover {{ opacity: 0.85; }}
+.cruxx-num {{ font-size: 10px; color: {accent}; min-width: 10px; font-feature-settings: "tnum"; }}
+/* A sleeping tab: the Mark dims itself (Mark.set_dim). The title dims here. */
+.cruxx-row.dim label {{ opacity: 0.45; }}
+.cruxx-row.dim.hover label {{ opacity: 0.85; }}
 .cruxx-float-mark {{ font-size: 10px; color: {accent}; }}
-.cruxx-card.refused {{ border-color: alpha({red}, 0.35); }}
+.cruxx-card.refused {{ border-color: {red_edge}; }}
 .cruxx-field {{ padding: 14px 22px; }}
-.cruxx-hint {{ font-size: 15.5px; color: alpha({foreground}, 0.3); }}
+.cruxx-hint {{ font-size: 15.5px; color: {faint_ink}; }}
 .cruxx-list {{ padding: 6px; }}
 .cruxx-card selection, .cruxx-find selection {{ background-color: {accent}; color: {background}; }}
 .cruxx-card entry, .cruxx-field entry {{ background: none; border: none; box-shadow: none;
@@ -297,14 +363,15 @@ paned.cruxx-split > separator {{ background-color: {hairline}; min-width: 5px; m
 .cruxx-offer .cruxx-sym {{ color: {muted_ink}; }}
 .cruxx-note {{ font-size: 13px; color: {muted_ink}; }}
 .cruxx-status {{ background-color: {background}; border: 1px solid {hairline};
-  border-radius: 13px; padding: 0 11px; min-height: 24px; font-size: 12px;
+  border-radius: 999px; padding: 0 11px; min-height: 24px; font-size: 12px;
   color: {foreground}; box-shadow: 0 3px 12px alpha(black, 0.10); }}
 .cruxx-find {{ background-color: {background}; border: 1px solid {hairline};
   border-radius: 999px; padding: 8px 8px 8px 16px; box-shadow: 0 5px 18px alpha(black, 0.12); }}
-.cruxx-find.missed {{ border-color: alpha({red}, 0.35); }}
+.cruxx-find.missed {{ border-color: {red_edge}; }}
 .cruxx-find entry {{ background: none; border: none; box-shadow: none; padding: 0;
   min-height: 16px; font-size: 12.5px; color: {foreground}; caret-color: {foreground}; }}
-.cruxx-find .cruxx-count {{ font-size: 10px; font-weight: 500; color: {muted_ink}; }}
+.cruxx-find .cruxx-count {{ font-size: 10px; font-weight: 500; color: {muted_ink};
+  font-feature-settings: "tnum"; }}
 .cruxx-find.missed .cruxx-count {{ color: {red}; }}
 .cruxx-find button {{ padding: 0; min-width: 24px; min-height: 24px; border: none;
   border-radius: 12px; color: {muted_ink};
@@ -315,10 +382,13 @@ paned.cruxx-split > separator {{ background-color: {hairline}; min-width: 5px; m
 .cruxx-nav row {{ border-radius: 8px; padding: 0 10px; min-height: 30px;
   background-color: transparent; color: {muted_ink};
   transition: background-color {quick}, color {quick}; }}
+.cruxx-nav row label {{ font-size: 13px; }}
 .cruxx-nav row.cruxx-navgap {{ min-height: 0; padding: 0; }}
-.cruxx-nav row:hover {{ background-color: {hover}; }}
+.cruxx-nav row:hover {{ background-color: {hover_f}; }}
 .cruxx-nav row:selected {{ background-color: {background}; }}
+.cruxx-nav row:selected label {{ font-weight: 500; }}
 .cruxx-nav row:selected label, .cruxx-nav row:selected image {{ color: {foreground}; }}
+.cruxx-nav row:focus {{ outline: 1px solid {ring}; outline-offset: -2px; -gtk-outline-radius: 8px; }}
 .cruxx-nav row.empty {{ opacity: 0.4; }}
 .cruxx-railtitle {{ font-size: 13px; font-weight: 600; color: {foreground}; }}
 .cruxx-findfield {{ background-color: {background}; color: {foreground};
@@ -326,14 +396,16 @@ paned.cruxx-split > separator {{ background-color: {hairline}; min-width: 5px; m
   padding: 3px 8px; font-size: 12.5px; box-shadow: none; }}
 .cruxx-findfield:focus {{ border-color: {accent}; }}
 .cruxx-badge {{ background-color: {background}; color: {foreground}; border-radius: 999px;
-  padding: 0 6px; font-size: 10.5px; font-weight: 500; min-height: 17px; }}
+  padding: 0 6px; font-size: 10.5px; font-weight: 500; min-height: 17px;
+  font-feature-settings: "tnum"; }}
 .cruxx-pagehead {{ font-size: 17px; font-weight: 600; color: {foreground}; }}
-.cruxx-group {{ font-size: 10.5px; font-weight: 600; letter-spacing: 0.4px;
+.cruxx-group {{ font-size: 10.5px; font-weight: 600; letter-spacing: 0.5px;
   color: {muted_ink}; }}
 button.cruxx-grouplink {{ padding: 0; min-height: 0; border: none; }}
 button.cruxx-grouplink:hover {{ background-color: transparent; }}
 button.cruxx-grouplink:hover label, button.cruxx-grouplink:hover image {{ color: {foreground}; }}
-.cruxx-card {{ background-color: {tile}; border: 1px solid {hairline}; border-radius: 12px; }}
+/* The settings card: radius 11 (Plate.swift:119-122). */
+.cruxx-setcard {{ background-color: {tile}; border: 1px solid {hairline}; border-radius: 11px; }}
 .cruxx-setrow {{ padding: 10px 14px; border-top: 1px solid {hairline};
   transition: background-color {quick}; }}
 .cruxx-setrow.first {{ border-top-color: transparent; }}
@@ -343,32 +415,35 @@ button.cruxx-grouplink:hover label, button.cruxx-grouplink:hover image {{ color:
 .cruxx-rowdetail {{ font-size: 11.5px; color: {muted_ink}; }}
 .cruxx-pill {{ font-size: 11px; color: {muted_ink}; background-color: {tile};
   border: 1px solid {hairline}; border-radius: 999px; padding: 2px 9px; }}
-.cruxx-empty {{ font-size: 12.5px; color: {muted_ink}; padding: 14px; }}
-.cruxx-section-title {{ font-size: 20px; font-weight: 600; color: {foreground}; }}
+.cruxx-empty {{ font-size: 13px; color: {muted_ink}; padding: 14px; }}
 .cruxx-subtitle {{ font-size: 13px; font-weight: 600; color: {foreground};
   margin-top: 14px; }}
 .cruxx-key {{ font-size: 12px; color: {foreground}; }}
 .cruxx-formrow {{ padding: 9px 0; }}
 .cruxx-action {{ padding: 3px 12px; background-color: {tile}; color: {foreground};
-  border-radius: 8px; min-height: 22px; }}
+  border-radius: 8px; min-height: 22px; font-size: 11.5px; }}
 .cruxx-action:hover {{ background-color: {hover}; }}
+.cruxx-action:active {{ background-color: {wash}; }}
 .cruxx-action:disabled {{ color: {faint_ink}; }}
 .cruxx-pop {{ background-color: {background}; border: 1px solid {hairline};
   border-radius: 12px; }}
 .cruxx-pop .cruxx-subtitle {{ margin-top: 0; }}
-switch {{ background-color: {wash}; border: 1px solid {hairline}; color: {foreground}; }}
+switch {{ background-color: {wash}; border: 1px solid {hairline}; color: {foreground};
+  border-radius: 999px; }}
 switch:checked {{ background-color: {accent}; }}
-switch slider {{ background-color: {foreground}; border: none; }}
+switch slider {{ background-color: {foreground}; border: none; border-radius: 999px; }}
 
 /* Looks of the Appearance page. The window carries the class of each switch. */
 .roomy .cruxx-row label {{ font-size: 14px; }}
 .contrast .cruxx-row label, .contrast .cruxx-row.hover label, .contrast .cruxx-pin {{
   color: {foreground}; }}
+/* Press: upstream gives a scale of 0.97. GTK3 CSS cannot scale a widget, so a
+   pressed fill one blend step stronger shows the press. New code. */
 .give .cruxx-row.pressed, .give .cruxx-pin.pressed, .give .cruxx-new.pressed {{
-  box-shadow: inset 0 1px 4px alpha(black, 0.30); }}
-.cruxx-badge-pin {{ background-color: #ed3d36; color: #ffffff; border-radius: 999px;
+  background-color: {wash_f}; }}
+.cruxx-badge-pin {{ background-color: {red}; color: #ffffff; border-radius: 999px;
   font-size: 9px; font-weight: 700; padding: 0 4px; min-height: 12px; min-width: 6px;
-  margin: 0; }}
+  margin: 0; font-feature-settings: "tnum"; }}
 .cruxx-loadline, .cruxx-loadline trough {{ min-height: 2px; background: none; border: none; }}
 .cruxx-loadline progress {{ min-height: 2px; background-color: {accent}; border: none;
   border-radius: 0; }}

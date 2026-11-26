@@ -240,10 +240,13 @@ def stops(gradient, strength="subtle", dark=False, count=STOPS):
     return [to_hex(along(lab, step / (count - 1))) for step in range(count)]
 
 
-def _rgba(hexcolour, alpha):
-    value = int(hexcolour[1:], 16)
-    return "rgba(%d, %d, %d, %.3f)" % ((value >> 16) & 255, (value >> 8) & 255,
-                                       value & 255, alpha)
+def _solid(hexcolour, alpha):
+    """Return a solid GTK colour: ALPHA of HEXCOLOUR over the frame colour.
+
+    The frame colour is the named colour "cruxx_frame" (see theme.py). The
+    wash used to be see-through. Now it is a blend, so nothing shows through.
+    """
+    return "mix(@cruxx_frame, %s, %.3f)" % (hexcolour, alpha)
 
 
 def wash_css(gradient, colour_hex, strength, dark, grain_uri=None):
@@ -257,12 +260,12 @@ def wash_css(gradient, colour_hex, strength, dark, grain_uri=None):
     alpha = opacity(strength, dark)
     gradient = clean_gradient(gradient)
     if gradient is not None:
-        steps = [_rgba(c, alpha) for c in stops(gradient, strength, dark)]
+        steps = [_solid(c, alpha) for c in stops(gradient, strength, dark)]
         # GTK takes the angle as CSS does: 0 up, 90 right, 180 down.
         image = "linear-gradient(%gdeg, %s)" % (gradient["angle"], ", ".join(steps))
     elif colour_hex and clean_strength(strength) != "subtle":
         lab = tone(from_hex(colour_hex), strength, dark)
-        flat = _rgba(to_hex(lab), alpha)
+        flat = _solid(to_hex(lab), alpha)
         image = "linear-gradient(%s, %s)" % (flat, flat)
     else:
         return ""

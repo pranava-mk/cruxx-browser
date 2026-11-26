@@ -59,7 +59,7 @@ class OfferRow(Gtk.EventBox):
         box.set_margin_top(9)
         box.set_margin_bottom(9)
         if offer.get("symbol") in ("search", "sliders", "command"):
-            lead = Glyph(offer["symbol"], 14, 9 if offer["symbol"] == "search" else 10, 1.3)
+            lead = Glyph(offer["symbol"], 14, 10, "medium")
             lead.get_style_context().add_class("cruxx-sym")
         else:
             lead = Mark(14)
@@ -75,7 +75,7 @@ class OfferRow(Gtk.EventBox):
         else:
             box.pack_start(Gtk.Box(), True, True, 0)
         if offer.get("kind") == "bookmark":
-            mark = Glyph("bookmark", 14, 9, 1.2)
+            mark = Glyph("bookmark", 14, 10, "medium")
             mark.get_style_context().add_class("cruxx-sym")
             box.pack_end(mark, False, False, 0)
         self.add(box)

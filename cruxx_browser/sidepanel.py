@@ -12,7 +12,7 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("WebKit2", "4.1")
 from gi.repository import GLib, Gtk, WebKit2  # noqa: E402
 
-from . import panelsites, security  # noqa: E402
+from . import motion, panelsites, security  # noqa: E402
 
 
 class SitePanel(Gtk.Revealer):
@@ -70,6 +70,8 @@ class SitePanel(Gtk.Revealer):
             self.close()
             return True
         self._load(url)
+        # The slide honours reduce motion (upstream fold: out 0.26 s).
+        self.set_transition_duration(motion.ms(motion.FOLD_OUT_MS))
         self.set_reveal_child(True)
         win.set_option("panel_site", url)
         return True
@@ -112,6 +114,7 @@ class SitePanel(Gtk.Revealer):
 
     def close(self):
         """Upstream: closeSidePanel. The page goes too."""
+        self.set_transition_duration(motion.ms(motion.FOLD_IN_MS))
         self.set_reveal_child(False)
         self._drop()
         self.address.set_text("")

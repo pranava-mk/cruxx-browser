@@ -54,7 +54,8 @@ class SwitchCard(Gtk.Box):
         for tab in ring:
             row = Gtk.Box(spacing=8)
             row.get_style_context().add_class("cruxx-row")
-            mark = Mark(18)
+            # Upstream: TabSwitcher.swift:618 (a caption mark of 13).
+            mark = Mark(13)
             mark.set_content(tab.favicon, letter_for(tab.url, tab.title))
             label = Gtk.Label(label=tab.title or tab.url or "New tab", xalign=0,
                               ellipsize=Pango.EllipsizeMode.END)
