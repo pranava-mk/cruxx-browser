@@ -9,7 +9,7 @@ gi.require_version("Gdk", "3.0")
 gi.require_version("WebKit2", "4.1")
 from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
-from . import (browsetest, featuretest, looktest, omnibox, pintest, privacytest, pwtest,  # noqa: E402
+from . import (browsetest, featuretest, looktest, omnibox, pintest, privacytest, pwtest, routetest,  # noqa: E402
                sidetest, spacetest, store, tabtest)
 from .shield import Shield  # noqa: E402
 from .window import Window  # noqa: E402
@@ -89,6 +89,7 @@ class CruxxApp(Gtk.Application):
                 or opts.test_action in browsetest.ACTIONS \
                 or opts.test_action in featuretest.ACTIONS \
                 or opts.test_action in sidetest.ACTIONS \
+                or opts.test_action in routetest.ACTIONS \
                 or opts.test_action in privacytest.ACTIONS:
             # The pin tests use pages of a local server. They never use the network.
             self.pw_server, self.pw_port = pwtest.start_server()
@@ -121,7 +122,11 @@ class CruxxApp(Gtk.Application):
             GLib.timeout_add_seconds(TEST_TIMEOUT_S, lambda: self._exit(3))
             GLib.idle_add(self._start_test, opts.test_url)
         else:
-            GLib.idle_add(self._restore, self._urls(opts), 1 if opts.private else 0)
+            urls = self._urls(opts)
+            routed = self._routes_links()
+            GLib.idle_add(self._restore, [] if routed else urls, 1 if opts.private else 0)
+            if routed:
+                GLib.idle_add(self._open_external, urls)
             GLib.idle_add(self._open_mail, opts)
             if opts.launcher:
                 GLib.idle_add(self._launcher)
@@ -129,7 +134,18 @@ class CruxxApp(Gtk.Application):
     def _launcher(self):
         """Raise the window with a blank tab. The address field shows over it."""
         self.window.present()
-        self.window.open_tab()
+        self.window.launcher_blank = self.window.open_tab()
+        return False
+
+    def _routes_links(self):
+        """True if links from other apps need the rules, the chooser or the little window."""
+        settings = self.store.settings
+        return bool(settings["spaces_links"] or settings["links_ask"]
+                    or settings["links_little"])
+
+    def _open_external(self, urls):
+        for url in urls:
+            self.window.open_external(url, first=True)
         return False
 
     def _restore(self, urls, private):
@@ -201,6 +217,8 @@ class CruxxApp(Gtk.Application):
             return featuretest.Driver(self, action, self.pw_port).start()
         if action in sidetest.ACTIONS:
             return sidetest.Driver(self, action, self.pw_port).start()
+        if action in routetest.ACTIONS:
+            return routetest.Driver(self, action, self.pw_port).start()
         if action in browsetest.ACTIONS:
             return browsetest.Driver(self, action, self.pw_port).start()
         if action == "wall":
@@ -231,6 +249,9 @@ class CruxxApp(Gtk.Application):
 
     def _open_in_running(self, opts):
         for url in self._urls(opts):
+            if self._routes_links():
+                self.window.open_external(url)
+                continue
             if self.store.settings["links_little_tabs"] and self.window.go_to_page(url):
                 continue
             self.window.open_tab(url)

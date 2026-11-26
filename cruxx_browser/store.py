@@ -13,7 +13,7 @@ import tempfile
 import time
 import urllib.parse
 
-from . import (glass, importer, keymap, pins, popups, privacy, security, sidefold, sitesearch, sleep, spaces, tabplace,
+from . import (glass, importer, keymap, linkroutes, pins, popups, privacy, security, sidefold, sitesearch, sleep, spaces, tabplace,
                theme, wall, webmail)
 
 log = logging.getLogger(__name__)
@@ -59,6 +59,13 @@ DEFAULT_SETTINGS = {
     "search_keywords": True,
     "keywords": [],
     "popups_allowed": [],
+    "spaces_links": False,
+    "spaces_link_rules": [],
+    "spaces_link_other": "",
+    "links_ask": False,
+    "links_little": False,
+    "launcher_little": False,
+    "tabs_popup_windows": True,
     "tabs_switcher_behind_first": False,
     "tabs_switcher_leaves_out_pins": False,
     "bookmarks_bar": False,
@@ -142,7 +149,8 @@ BOOL_OPTIONS = ("shield_enabled", "restore_session", "sleep_pinned",
                 "bookmarks_icons_only", "sidebar_hides", "sidebar_fold_icons",
                 "sidebar_narrow_icons", "sidebar_fold_button", "helm_back_hidden",
                 "helm_forward_hidden", "helm_reload_hidden", "toolbar_left",
-                "foot_profile_hidden", "tabs_reading")
+                "foot_profile_hidden", "tabs_reading", "spaces_links", "links_ask",
+                "links_little", "launcher_little", "tabs_popup_windows")
 # Choice settings: key -> allowed values.
 CHOICES = {"look": theme.LOOKS, "glyph": GLYPHS, "mail_webmail": webmail.PROVIDERS,
            "peek_modifier": PEEK_MODIFIERS, "engine": ENGINES,
@@ -213,6 +221,14 @@ def check_option(key, value):
     if key == "popups_allowed":
         if popups.clean_hosts(value) is not None:
             return popups.clean_hosts(value)
+        raise ValueError("bad value for setting %r" % (key,))
+    if key == "spaces_link_rules":
+        if linkroutes.clean_rules(value) is not None:
+            return linkroutes.clean_rules(value)
+        raise ValueError("bad value for setting %r" % (key,))
+    if key == "spaces_link_other":
+        if linkroutes.clean_other(value) is not None:
+            return value
         raise ValueError("bad value for setting %r" % (key,))
     if key == "keywords":
         if sitesearch.clean_keywords(value) is not None:
@@ -514,6 +530,11 @@ class Store:
         hosts = popups.clean_hosts(raw.get("popups_allowed"))
         if hosts is not None:
             out["popups_allowed"] = hosts
+        rules = linkroutes.clean_rules(raw.get("spaces_link_rules"))
+        if rules is not None:
+            out["spaces_link_rules"] = rules
+        if linkroutes.clean_other(raw.get("spaces_link_other")) is not None:
+            out["spaces_link_other"] = raw["spaces_link_other"]
         words = sitesearch.clean_keywords(raw.get("keywords"))
         if words is not None:
             out["keywords"] = words

@@ -13,7 +13,7 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
-from . import (__version__, defaults, importer, keymap, omnibox, popups, privacy,  # noqa: E402
+from . import (__version__, defaults, importer, keymap, linkroutes, omnibox, popups, privacy,  # noqa: E402
                settingsindex as index, shortcuts, sitesearch, store, wall, webmail)
 from .forms import button, choice, confirm, label, switch  # noqa: E402
 
@@ -542,6 +542,87 @@ class SettingsWindow(Gtk.Window):
         draw()
         box.pack_start(rows, False, False, 0)
         box.pack_start(form, False, False, 0)
+        return box
+
+    def _c_spaces_links(self):
+        """The switch, the list of rules (site and space) and the space for other links."""
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        tick = Gtk.CheckButton(label="Send links to the space of their site")
+        tick.set_active(self._opt("spaces_links"))
+        tick.connect("toggled", lambda t: self._set("spaces_links", t.get_active()))
+        rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        entry = Gtk.Entry(hexpand=True)
+        entry.set_max_length(linkroutes.HOST_MAX)
+        entry.set_placeholder_text("example.com or *.example.com")
+        combo = Gtk.ComboBoxText()
+        add = Gtk.Button(label="Add")
+        form = Gtk.Box(spacing=6)
+        form.pack_start(entry, True, True, 0)
+        form.pack_start(combo, False, False, 0)
+        form.pack_start(add, False, False, 0)
+        other = Gtk.ComboBoxText()
+        other_line = Gtk.Box(spacing=8)
+        other_line.pack_start(Gtk.Label(label="Other links from other apps", xalign=0),
+                              True, True, 0)
+        other_line.pack_start(other, False, False, 0)
+
+        def names():
+            return {sp.id: sp.name for sp in self.win.spaces}
+
+        def fill():
+            combo.remove_all()
+            other.remove_all()
+            other.append("", "Stay where you are")
+            for sp in self.win.spaces:
+                combo.append(sp.id, sp.name)
+                other.append(sp.id, sp.name)
+            combo.set_active(self.win.space_index)
+            other.set_active_id(self._opt("spaces_link_other"))
+            if other.get_active_id() is None:
+                other.set_active_id("")
+
+        def draw():
+            for child in rows.get_children():
+                child.destroy()
+            known = names()
+            for rule in self._opt("spaces_link_rules"):
+                line = Gtk.Box(spacing=8)
+                remove = Gtk.Button(label="Remove")
+                remove.connect("clicked", lambda _b, h=rule["host"]: drop(h))
+                line.pack_start(Gtk.Label(label=rule["host"], xalign=0), True, True, 0)
+                line.pack_start(Gtk.Label(label=known.get(rule["space_id"], "?")),
+                                False, False, 0)
+                line.pack_start(remove, False, False, 0)
+                rows.pack_start(line, False, False, 0)
+            rows.show_all()
+
+        def drop(host):
+            self._set("spaces_link_rules",
+                      [r for r in self._opt("spaces_link_rules") if r["host"] != host])
+            draw()
+
+        def save(*_args):
+            host = linkroutes.clean_host(entry.get_text())
+            if host is None:
+                self._say("Type a site name, like example.com or *.example.com.")
+                return
+            space_id = combo.get_active_id()
+            current = self._opt("spaces_link_rules")
+            if (space_id and len(current) < linkroutes.MAX_RULES
+                    and not any(r["host"] == host for r in current)):
+                self._set("spaces_link_rules", current + [{"host": host, "space_id": space_id}])
+            entry.set_text("")
+            draw()
+
+        other.connect("changed", lambda w: w.get_active_id() is not None
+                      and self._opt("spaces_link_other") != w.get_active_id()
+                      and self._set("spaces_link_other", w.get_active_id()))
+        add.connect("clicked", save)
+        entry.connect("activate", save)
+        fill()
+        draw()
+        for widget in (tick, rows, form, other_line):
+            box.pack_start(widget, False, False, 0)
         return box
 
     def _c_search_keywordeditor(self):

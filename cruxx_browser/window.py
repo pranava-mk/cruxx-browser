@@ -11,7 +11,7 @@ gi.require_version("Gdk", "3.0")
 gi.require_version("WebKit2", "4.1")
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango, WebKit2  # noqa: E402
 
-from . import (cleanlink, floatvideo, glass, keymap, memory, motion, omnibox,  # noqa: E402
+from . import (cleanlink, floatvideo, glass, keymap, linkroutes, little, memory, motion, omnibox,  # noqa: E402
                pins, popups, power, privacy, reorder, security, shortcuts, sidefold, sleep, spaces, store, tabmenu,
                tabplace, theme, webmail)
 from .bookmarkbar import BookmarkBar  # noqa: E402
@@ -310,6 +310,11 @@ class Window(Gtk.ApplicationWindow):
         self.peek = None
         self.peek_source = None
         self.floats = {}
+        self.littles = []
+        # The blank tab that --launcher opened. Its address may open in a little window.
+        self.launcher_blank = None
+        self._popups = set()
+        self._ask_pop = None
         self._toast_src = 0
         self._animate = False
         self._no_anim = False
@@ -1087,7 +1092,7 @@ class Window(Gtk.ApplicationWindow):
         """
         if tab.private:
             return self.ephemeral_ctx
-        return self.space_context(self.space_of(tab) or self.space)
+        return self.space_context(self.space_of(tab) or tab.space_hint or self.space)
 
     def all_contexts(self):
         """Return every context that keeps data: the main one and those of the spaces."""
@@ -1539,6 +1544,7 @@ class Window(Gtk.ApplicationWindow):
             self._destroy_view(tab)
         was_current = index == self.space_index
         self.space_index = spaces.remove_space(self.spaces, index, self.space_index)
+        self.prune_link_rules()
         self._fix_active()
         if was_current:
             now = self.space
@@ -2149,6 +2155,11 @@ class Window(Gtk.ApplicationWindow):
         OPENER is the tab that a link came from. LINK is "front" or "behind" for
         a tab that a link opens. The setting "New tab position" decides the place.
         """
+        if link and url and not private and not pinned:
+            # "Send links to a space": a link to a site with a rule opens in that space.
+            index = self.rule_space(url)
+            if index is not None and index != self.space_index:
+                return self.open_in_space(url, index)
         if clean and url:
             url = self.clean_url(url, private)
         settings = self.store.settings
@@ -2174,6 +2185,246 @@ class Window(Gtk.ApplicationWindow):
             self.select_tab(tab)
         return tab
 
+    # links: send to a space, ask which space, little window
+    def rule_space(self, url):
+        """Return the index of the space that a rule sends URL to, or None."""
+        settings = self.store.settings
+        if not settings["spaces_links"] or not self.spaces_on or not security.loadable(url):
+            return None
+        return self._space_index_of(
+            linkroutes.match(store.host_of(url), settings["spaces_link_rules"]))
+
+    def _space_index_of(self, space_id):
+        for index, space in enumerate(self.spaces):
+            if space.id == space_id:
+                return index
+        return None
+
+    def prune_link_rules(self):
+        """Drop the rules (and the "other links" choice) of spaces that are gone."""
+        ids = {space.id for space in self.spaces}
+        settings = self.store.settings
+        rules = linkroutes.drop_missing(settings["spaces_link_rules"], ids)
+        try:
+            if rules != settings["spaces_link_rules"]:
+                self.store.set_option("spaces_link_rules", rules)
+            if settings["spaces_link_other"] and settings["spaces_link_other"] not in ids:
+                self.store.set_option("spaces_link_other", "")
+        except OSError as exc:
+            log.warning("link rules not saved: %s", exc)
+
+    def open_in_space(self, url, index, reuse=False):
+        """Go to space INDEX and open URL in a new tab there. Return the tab.
+
+        A space with no tabs has a blank tab after the switch: the page uses it.
+        With REUSE a single blank tab of the space is used too.
+        """
+        if not 0 <= index < len(self.spaces):
+            return self.open_tab(url, clean=True)
+        was_empty = not self.spaces[index].tabs
+        self.switch_space(index)
+        blank = [t for t in self.tabs if not t.pinned and self._is_blank(t)]
+        if len(self.tabs) == 1 and blank and (was_empty or reuse):
+            self.select_tab(blank[0])
+            blank[0].load(url, clean=True)
+            return blank[0]
+        return self.open_tab(url, clean=True)
+
+    def open_external(self, url, first=False):
+        """Open URL that another app sent. Rules, the chooser and the little window apply."""
+        settings = self.store.settings
+        if settings["links_little_tabs"] and self.go_to_page(url):
+            return
+        index = self.rule_space(url)
+        if index is not None:
+            self._finish_external(url, index, first)
+        elif settings["links_ask"] and self.spaces_on and len(self.spaces) > 1:
+            self.ask_space(lambda i: self._finish_external(url, i, first))
+        else:
+            other = (self._space_index_of(settings["spaces_link_other"])
+                     if settings["spaces_links"] and self.spaces_on else None)
+            self._finish_external(url, self.space_index if other is None else other, first)
+
+    def _finish_external(self, url, index, first=False):
+        if self.store.settings["links_little"]:
+            self.open_little(url, index)
+        elif index == self.space_index and not first:
+            self.open_tab(url)
+        else:
+            self.open_in_space(url, index, reuse=first)
+
+    def ask_space(self, done):
+        """Show a small chooser over the page: one button for each space.
+
+        DONE gets the index of the chosen space. Esc or a click outside chooses
+        the current space.
+        """
+        if self._ask_pop is not None:
+            self._ask_pop.popdown()
+        pop = Gtk.Popover()
+        pop.set_relative_to(self.stack)
+        pop.set_modal(True)
+        pop.set_position(Gtk.PositionType.BOTTOM)
+        pop.get_style_context().add_class("cruxx-pop")
+        alloc = self.stack.get_allocation()
+        rect = Gdk.Rectangle()
+        rect.x, rect.y, rect.width, rect.height = alloc.width // 2, alloc.height // 3, 1, 1
+        pop.set_pointing_to(rect)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        box.set_border_width(12)
+        title = Gtk.Label(label="Open the link in", xalign=0)
+        title.get_style_context().add_class("cruxx-subtitle")
+        box.pack_start(title, False, False, 0)
+        state = {"done": False}
+
+        def pick(index):
+            if state["done"]:
+                return
+            state["done"] = True
+            pop.popdown()
+            self._ask_pop = None
+            GLib.idle_add(lambda: done(index) and False)
+
+        for index, space in enumerate(self.spaces):
+            red, green, blue = spaces.COLOURS[space.colour][1:]
+            dot = Gtk.DrawingArea()
+            dot.set_size_request(10, 10)
+            dot.set_valign(Gtk.Align.CENTER)
+
+            def draw(_w, cr, rgb=(red / 255, green / 255, blue / 255)):
+                cr.set_source_rgb(*rgb)
+                cr.arc(5, 5, 5, 0, 6.2832)
+                cr.fill()
+                return False
+
+            dot.connect("draw", draw)
+            line = Gtk.Box(spacing=8)
+            line.pack_start(dot, False, False, 0)
+            line.pack_start(Gtk.Label(label=space.name, xalign=0), True, True, 0)
+            item = Gtk.Button()
+            item.set_relief(Gtk.ReliefStyle.NONE)
+            item.add(line)
+            item.connect("clicked", lambda _b, i=index: pick(i))
+            box.pack_start(item, False, False, 0)
+        pop.add(box)
+        pop.connect("closed", lambda *_: pick(self.space_index))
+        box.show_all()
+        self._ask_pop = pop
+        pop.popup()
+
+    def open_little(self, url, index=None):
+        """Open URL in a little window. Its page uses the web context of space INDEX."""
+        if not security.loadable(url):
+            return None
+        tab = Tab(self, "")
+        tab.space_hint = (self.spaces[index] if index is not None
+                          and 0 <= index < len(self.spaces) else self.space)
+        window = little.LittleWindow(self, tab)
+        self.littles.append(window)
+        tab.load(url, clean=True)
+        window.show_all()
+        window.present()
+        return window
+
+    def close_little(self, window):
+        """Close a little window and drop its page."""
+        if window in self.littles:
+            self.littles.remove(window)
+        tab = window.tab
+        window.release(tab)
+        self._destroy_view(tab)
+        tab.holder = None
+        window.destroy()
+
+    def keep_little(self, window):
+        """Move the page of a little window into the main window as a new tab. No reload."""
+        tab = window.tab
+        if tab.view is None:
+            self.close_little(window)
+            return None
+        index = self._space_index_of(tab.space_hint.id) if tab.space_hint else None
+        if index is not None and index != self.space_index:
+            was_empty = not self.spaces[index].tabs
+            self.switch_space(index)
+            if was_empty and len(self.tabs) == 1 and self._is_blank(self.tabs[0]):
+                blank = self.tabs[0]
+                self.tabs.remove(blank)
+                self._destroy_view(blank)
+        window.release(tab)
+        if window in self.littles:
+            self.littles.remove(window)
+        tab.holder = None
+        tab.space_hint = None
+        window.destroy()
+        self.adopt_view(tab)
+        self.present()
+        return tab
+
+    def adopt_view(self, tab, opener=None):
+        """Make TAB (it has a WebView with no place yet) a tab of this space."""
+        tab.stored_url = tab.view.get_uri() or tab.stored_url
+        settings = self.store.settings
+        self._animate = not self._no_anim
+        self._undo_ok = False
+        index = tabplace.insert_index(
+            self.tabs, opener or self.active, settings["tabs_new_place"],
+            from_link=opener is not None, beside=settings["tabs_front_beside"])
+        self.tabs.insert(index, tab)
+        self._sort_tabs()
+        self.add_view(tab)
+        self.select_tab(tab)
+
+    def start_popup(self, opener, uri):
+        """A page asked for a new window. Return the new view (WebKit needs it now).
+
+        Once the page says how big it wants to be (ready-to-show), a window with
+        a size becomes a little window. Another one becomes a tab.
+        """
+        tab = Tab(self, "", private=opener.private)
+        tab.related = opener.view
+        tab.space_hint = self.space_of(opener) or self.space
+        tab.holder = little.Pending()
+        tab.ensure_view()
+        tab.related = None
+        view = tab.view
+        tab.tune_shield(store.host_of(uri))
+        state = {"done": False}
+        self._popups.add(tab)
+
+        def decide(*_args):
+            if state["done"]:
+                return False
+            state["done"] = True
+            self._popups.discard(tab)
+            if tab.view is not view:
+                return False
+            geometry = view.get_window_properties().get_geometry()
+            main_width, main_height = self.get_size()
+            size = linkroutes.asked_size(geometry.width, geometry.height,
+                                         main_width, main_height)
+            if size:
+                window = little.LittleWindow(self, tab, size)
+                self.littles.append(window)
+                window.show_all()
+                window.present()
+            else:
+                tab.holder = None
+                tab.space_hint = None
+                self.adopt_view(tab, opener if opener in self.all_tabs() else None)
+            return False
+
+        def gone(*_args):
+            if not state["done"]:
+                state["done"] = True
+                self._popups.discard(tab)
+                self._destroy_view(tab)
+                tab.holder = None
+
+        view.connect("ready-to-show", decide)
+        view.connect("close", gone)
+        GLib.timeout_add_seconds(10, decide)
+        return view
+
     def go_to_page(self, url):
         """Select an open tab that shows URL (ignoring the fragment). Return True if found."""
         want = pins.bare(url)
@@ -2193,6 +2444,23 @@ class Window(Gtk.ApplicationWindow):
         return url
 
     def open_in_current(self, url, clean=False):
+        """Load URL in the active tab. CLEAN means that the user typed or pasted it:
+        then the rules of "Send links to a space" and the launcher window apply."""
+        old = self.active
+        if (clean and old is not None and old is self.launcher_blank and self._is_blank(old)
+                and self.store.settings["launcher_little"] and security.loadable(url)):
+            self.launcher_blank = None
+            index = self.rule_space(url)
+            self.open_little(url, self.space_index if index is None else index)
+            return
+        if clean and old is not None and not old.private and not old.pinned:
+            index = self.rule_space(url)
+            if index is not None and index != self.space_index:
+                # A typed address for a site with a rule. A blank tab goes away.
+                if self._is_blank(old) and len(self.tabs) > 1:
+                    self.close_tab(old)
+                self.open_in_space(url, index)
+                return
         if self.active is None:
             self.open_tab(url, clean=clean)
         else:
@@ -2422,6 +2690,9 @@ class Window(Gtk.ApplicationWindow):
         if tab.peek:
             self._set_peek_head(tab)
             return
+        if tab.holder is not None:
+            tab.holder.changed(tab)
+            return
         self.strip.update(tab, self.active)
         if tab is self.active:
             self.sync_helm()
@@ -2440,13 +2711,13 @@ class Window(Gtk.ApplicationWindow):
             # A private peek is not recorded, like a private tab.
             if not tab.private:
                 self.store.add_visit(tab.url, tab.title if tab.view.get_title() else "")
-            if self.finished_cb and not tab.peek:
+            if self.finished_cb and not tab.peek and tab.holder is None:
                 self.finished_cb(tab)
         if event in (WebKit2.LoadEvent.COMMITTED, WebKit2.LoadEvent.FINISHED):
             self.tab_changed(tab)
 
     def load_failed(self, tab):
-        if self.failed_cb and not tab.peek:
+        if self.failed_cb and not tab.peek and tab.holder is None:
             self.failed_cb(tab)
 
     # address field and tab switcher
@@ -2984,6 +3255,7 @@ class Window(Gtk.ApplicationWindow):
             restored.append(space)
         self.spaces = restored
         self.space_index = session["current"]
+        self.prune_link_rules()
         if self.tabs:
             self.select_tab(self.space.active)
         for url in urls:

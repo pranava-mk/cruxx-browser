@@ -72,6 +72,12 @@ class Tab:
         self._top_click = None
         # How far the page is scrolled, 0 to 1 (setting "Show how far you have read").
         self.read_fraction = 0.0
+        # The little window (or the pending pop-up) that holds the WebView. See little.py.
+        self.holder = None
+        # The space whose web context a tab with a holder uses (a Space, or None).
+        self.space_hint = None
+        # The view that opened this tab as a pop-up. The new view must be related to it.
+        self.related = None
 
     # state
     @property
@@ -165,10 +171,12 @@ class Tab:
         security.apply_settings(settings, win.opts.dev, log)
         security.set_media_click(settings, win.store.settings["media_click"])
         security.set_smooth(settings, win.store.settings["wheel_smooth"])
-        view = WebKit2.WebView(
-            web_context=win.context_for(self),
-            user_content_manager=manager,
-            settings=settings)
+        # A pop-up view is related to its opener: it shares the context of the opener.
+        if self.related is not None:
+            options = {"related_view": self.related}
+        else:
+            options = {"web_context": win.context_for(self)}
+        view = WebKit2.WebView(user_content_manager=manager, settings=settings, **options)
         view.set_background_color(rgba(win.colors["background"]))
         self.view = view
         self.manager = manager
@@ -194,7 +202,9 @@ class Tab:
                 ("enter-fullscreen", self._on_enter_fullscreen),
                 ("leave-fullscreen", self._on_leave_fullscreen)):
             view.connect(name, handler)
-        if self.peek:
+        if self.holder is not None:
+            self.holder.attach(self)
+        elif self.peek:
             win.add_peek_view(self)
         else:
             win.add_view(self)
@@ -508,6 +518,10 @@ class Tab:
         uri = action.get_request().get_uri()
         if security.scheme_decision(uri, True) == "allow":
             self._last_popup = now
+            if (self.win.store.settings["tabs_popup_windows"] and not self.peek
+                    and self.holder is None and self.view is view):
+                # The page may ask for a window of a size. Only the new view knows.
+                return self.win.start_popup(self, uri)
             self.win.open_tab(uri, private=self.private, clean=True,
                               opener=self, link="front")
         return None
@@ -527,8 +541,8 @@ class Tab:
         return False
 
     def _on_permission(self, view, request):
-        if self.peek:
-            # A card has no permission bar. Deny the request.
+        if self.peek or self.holder is not None:
+            # A card or a little window has no permission bar. Deny the request.
             request.deny()
             return True
         return self.win.ask_permission(self, request)
@@ -540,7 +554,7 @@ class Tab:
         return True
 
     def _on_enter_fullscreen(self, _view):
-        if self.peek:
+        if self.peek or self.holder is not None:
             return True
         self.win.set_page_fullscreen(True)
         return False

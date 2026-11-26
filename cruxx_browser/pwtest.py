@@ -52,6 +52,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         if self.path.startswith("/inner"):
             self._send(INNER)
             return
+        if self.path.startswith("/popped"):
+            self._send(b"<!doctype html><title>popped</title><body>popped</body>")
+            return
         self._send(LOGIN if self.path.startswith("/login") else HOME)
 
     def do_POST(self):
