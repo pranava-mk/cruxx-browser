@@ -474,6 +474,9 @@ class SettingsWindow(Gtk.Window):
             return switch(self._opt(key), lambda on: self._set(key, on))
         return None
 
+    def _c_note_panel(self):
+        return switch(self._opt("panel_sites"), lambda on: self._set("panel_sites", on))
+
     def _c_search_engine(self):
         engines = [(name, omnibox.engine_label(name)) for name in store.ENGINES]
         return choice(engines, self._opt("engine"), lambda v: self._set("engine", v))

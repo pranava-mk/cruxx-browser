@@ -78,6 +78,10 @@ class Tab:
         self.stilled = False
         # A pin shown as a row, not a square (setting "pins_list"). Upstream: Pins.swift:23.
         self.listed = False
+        # The id of the pin folder that holds this row, or "" (pinfolders.py).
+        self.folder = ""
+        # The id of the tab group of a loose tab, or "" (tabgroups.py).
+        self.group = ""
         # The page address while the site's own markdown is asked for, else None.
         # Upstream: Tab.swift:503 (seekingTwin).
         self.seeking_twin = None

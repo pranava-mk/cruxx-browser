@@ -11,8 +11,11 @@ gi.require_version("Gdk", "3.0")
 gi.require_version("Pango", "1.0")
 from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
 
-from . import motion, sidefold, spaces, store  # noqa: E402
+from . import glass, motion, pinfolders, sidefold, spacegrad, spaces, store  # noqa: E402
 from .pager import Pager  # noqa: E402
+from .pinfolderrow import INDENT, FolderRow  # noqa: E402
+from .tabgrouprow import GroupRow  # noqa: E402
+from . import tabgroups  # noqa: E402
 from .pins import unread_count  # noqa: E402
 from .widgets import Glyph, Mark, letter_for, rounded_path, track_hover, track_press  # noqa: E402
 
@@ -906,6 +909,8 @@ class TabStrip:
         self.menu_button = menu_button
         self.spacebar = SpaceFoot(win, self)
         self._capsule_src = 0
+        self._wash_css = ""
+        self._wash_provider = None
         # The column: its width with the divider, if it shows only icons, and
         # if the user folded it to icons with Ctrl+S.
         self.width = SIDE_WIDTH
@@ -1189,14 +1194,49 @@ class TabStrip:
         layer.show_all()
         return layer
 
-    def set_wash(self, colour):
-        """Give the window the class of the space colour. The column wears it."""
+    def set_wash(self, look):
+        """Give the window the class of the space colour. The column wears it.
+
+        LOOK is a Space, a colour index, or None. A gradient, or a colour with
+        a strength above subtle, adds the class "space-look" and one rule from
+        spacegrad.wash_css, in a provider of its own. The rule is drawn once
+        and nothing moves while it stays.
+        """
         context = self.win.get_style_context()
         for index in range(1, len(spaces.COLOURS)):
             context.remove_class("space-%d" % index)
-        colour = spaces.clean_colour(colour)
-        if colour:
+        gradient, strength = None, "subtle"
+        if isinstance(look, spaces.Space):
+            colour, gradient, strength = look.colour, look.gradient, look.strength
+        else:
+            colour = spaces.clean_colour(look)
+        if colour and not (gradient and spacegrad.clean_gradient(gradient)):
             context.add_class("space-%d" % colour)
+        dark = self.win.colors.get("mode") != "light"
+        uri = None
+        if gradient and gradient.get("grain"):
+            path = glass.make_grain(store.cache_dir(), spacegrad.grain_step(strength))
+            if path:
+                uri = glass.safe_uri(GLib.filename_to_uri(path, None))
+        css = spacegrad.wash_css(gradient, spaces.colour_hex(colour) if colour else None,
+                                 strength, dark, uri)
+        if css == self._wash_css:
+            return
+        self._wash_css = css
+        screen = Gdk.Screen.get_default()
+        if self._wash_provider is not None:
+            Gtk.StyleContext.remove_provider_for_screen(screen, self._wash_provider)
+            self._wash_provider = None
+        if css:
+            provider = Gtk.CssProvider()
+            try:
+                provider.load_from_data(css.encode("utf-8"))
+            except GLib.Error:
+                return
+            Gtk.StyleContext.add_provider_for_screen(
+                screen, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+            self._wash_provider = provider
+        (context.add_class if css else context.remove_class)("space-look")
 
     def show_capsule(self, name):
         """Show the name of a space for 1.4 s over the foot. Fade in and out."""
@@ -1458,8 +1498,8 @@ class TabStrip:
                 (pins if tab.pinned else rest).append(self.items[tab])
         if left:
             self._place_flow(pins)
-            self._place_box(self.listed_box, [w.holder for w in listed])
-            self._place_box(self.rows_box, [w.holder for w in rest] + [self.side_new])
+            self._place_box(self.listed_box, self._folder_lines(listed, active))
+            self._place_box(self.rows_box, self._group_lines(rest, active) + [self.side_new])
             self.pins_flow.set_visible(bool(pins))
             self.listed_box.set_visible(bool(listed))
             # The line shows with pins kept and tabs that come and go.
@@ -1473,6 +1513,68 @@ class TabStrip:
         for slot in fresh:
             GLib.idle_add(self._open_slot, slot)
         self.update_all(active)
+
+    def _folder_lines(self, listed, active):
+        """Return the widgets of the pinned rows in folder order, with the headings.
+
+        Upstream: BrowserPinFolders.swift:46 (pinRowLines). Only with the
+        settings pins_list and pins_folders and at least one folder. A pin of
+        another space (shown in every space) is at the top.
+        """
+        win = self.win
+        folders = win.space.folders if win.store.settings["pins_folders"] else []
+        if not hasattr(self, "folder_rows"):
+            self.folder_rows = {}
+        folders = pinfolders.sanitized(folders)
+        by_tab = {w.tab: w for w in listed}
+        mine = set(win.space.tabs)
+        order = pinfolders.lines(
+            [(t, t.folder if t in mine else "") for t in by_tab], folders,
+            active if active in by_tab else None)
+        out, used = [], set()
+        for kind, what, depth in order:
+            if kind == "folder":
+                row = self.folder_rows.get(what["id"])
+                if row is None:
+                    row = self.folder_rows[what["id"]] = FolderRow(win, what["id"], ROW_HEIGHT)
+                row.update(what, depth)
+                row.set_margin_bottom(ROW_GAP)
+                used.add(what["id"])
+                out.append(row)
+            else:
+                by_tab[what].set_margin_start(depth * INDENT)
+                out.append(by_tab[what].holder)
+        for key in [k for k in self.folder_rows if k not in used]:
+            self.folder_rows.pop(key).destroy()
+        if not order:
+            return [w.holder for w in listed]
+        return out
+
+    def _group_lines(self, rest, active):
+        """Return the widgets of the loose rows, with a heading before each group.
+
+        Upstream: TabGroups.swift (GroupHeading). A folded group hides its
+        rows, except the one in front.
+        """
+        if not hasattr(self, "group_rows"):
+            self.group_rows = {}
+        groups = self.win.space.groups
+        by_tab = {w.tab: w for w in rest}
+        used, out = set(), []
+        for kind, what in tabgroups.lines(list(by_tab), groups, active):
+            if kind == "group":
+                row = self.group_rows.get(what["id"])
+                if row is None:
+                    row = self.group_rows[what["id"]] = GroupRow(self.win, what["id"], ROW_HEIGHT)
+                row.update(what)
+                row.set_margin_bottom(ROW_GAP)
+                used.add(what["id"])
+                out.append(row)
+            else:
+                out.append(by_tab[what].holder)
+        for key in [k for k in self.group_rows if k not in used]:
+            self.group_rows.pop(key).destroy()
+        return out
 
     def _kind(self, tab, left):
         """Return (pinned, shown as a row). A row only in the column, with the setting on."""

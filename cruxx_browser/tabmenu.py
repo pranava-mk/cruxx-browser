@@ -30,8 +30,20 @@ def items(state):
         out.append(("unpin", "Unpin", True))
         if state.get("pin_rows"):
             out.append(("listed", "Show as Square" if state["listed"] else "Show as Row", True))
+        if state.get("folder_ok"):
+            out.append(("folder_new", "Add to New Folder", state.get("can_make_folder", True)))
+            if state.get("folder_list"):
+                out.append(("folder_move", "Move to Folder", True))
+            if state.get("in_folder"):
+                out.append(("folder_out", "Remove from Folder", True))
     else:
         out.append(("pin", "Pin", state["pinnable"] and not state["private"]))
+        if state.get("group_ok"):
+            out.append(("group_new", "Add to New Group", True))
+            if state.get("group_list"):
+                out.append(("group_move", "Move to Group", True))
+            if state.get("in_group"):
+                out.append(("group_out", "Remove from Group", True))
     if state["can_move"]:
         out.append(("move", "Move to Space", True))
     if state["in_split"]:
@@ -43,6 +55,8 @@ def items(state):
     out.append(SEPARATOR)
     out.append(("rename", "Rename", True))
     out.append(("duplicate", "Duplicate", state["has_url"]))
+    if state.get("panel_ok"):
+        out.append(("panel", "Open in Side Panel", True))
     out.append(("site", "Site Information…", state["has_url"]))
     out.append(("copy", "Copy Address", state["has_url"]))
     out.append(("markdown", "Copy as Markdown Link", state["has_url"]))

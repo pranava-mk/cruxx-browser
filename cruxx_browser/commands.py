@@ -45,6 +45,7 @@ ACTIONS = (
     ("Bookmarks", "_toggle_bookmarks", (), False),
     ("History", "_toggle_history", (), False),
     ("Downloads", "_toggle_downloads", (), False),
+    ("Show Side Panel", "toggle_site_panel", ("side panel", "claude", "chatgpt"), False),
     ("Open passwords", "open_passwords", ("password manager", "saved passwords"), False),
     ("Toggle sidebar", "toggle_strip", ("sidebar", "tab strip"), False),
     ("Hidden items", "open_hidden_list", ("hidden elements", "hidden"), True),

@@ -231,7 +231,7 @@ class PinRowTest(unittest.TestCase):
             json.dump({"version": 5, "side": "left", "current": 0, "spaces": []}, handle)
         # The row cleaner is the one the loader uses.
         row = {"url": "https://a.com", "title": "", "pinned": False, "custom_title": "",
-               "home": "", "pin_title": "", "listed": True}
+               "home": "", "pin_title": "", "listed": True, "folder": "", "group": ""}
         cleaned = store._clean_list(
             [dict(row, listed=row.get("listed") is True and row.get("pinned") is True)],
             store._TAB_SHAPE, allow_empty_url=True)

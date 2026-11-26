@@ -124,7 +124,7 @@ class SessionTest(unittest.TestCase):
         return store.Store(read_only=True).load_session()
 
     def test_version(self):
-        self.assertEqual(spaces.SESSION_VERSION, 4)
+        self.assertEqual(spaces.SESSION_VERSION, 6)
 
     def test_migrate_v2(self):
         session = self.load({"version": 2, "spaces": [{"name": "Home", "tabs": [

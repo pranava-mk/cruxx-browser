@@ -143,7 +143,7 @@ class SpaceSwipe:
         if step == 0:
             self.sliding = "back"
             self._land = None
-            self.strip.set_wash(self.win.space.colour)
+            self.strip.set_wash(self.win.space)
             anim.spring_to(0, motion.GLIDE, velocity=decision.speed, done=self._settle_back)
             return
         index = self.here + step
@@ -153,9 +153,9 @@ class SpaceSwipe:
         """Slide the pages to INDEX (or to the page "New space")."""
         count = len(self.win.spaces)
         if index < count:
-            self.strip.set_wash(self.win.spaces[index].colour)
+            self.strip.set_wash(self.win.spaces[index])
         else:
-            self.strip.set_wash(0)
+            self.strip.set_wash(None)
         self.sliding = "commit"
         self._land = (index, step)
         self._anim().spring_to(-step * self.page_size(), motion.GLIDE, velocity=speed,

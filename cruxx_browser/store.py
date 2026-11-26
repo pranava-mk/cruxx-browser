@@ -13,7 +13,7 @@ import tempfile
 import time
 import urllib.parse
 
-from . import (glass, importer, keymap, linkroutes, pins, popups, privacy, security, sidefold, sitesearch, sitestyles, sleep, spaces, tabplace,
+from . import (glass, importer, keymap, linkroutes, panelsites, pins, popups, privacy, security, sidefold, sitesearch, sitestyles, sleep, spaces, tabplace,
                theme, wall, webmail)
 
 log = logging.getLogger(__name__)
@@ -158,6 +158,11 @@ DEFAULT_SETTINGS = {
     "sidebar_doors_up": False,
     # Upstream: Prefs.swift:1519 (pins.list, off). Folders in rows (pins.folders) are not done.
     "pins_list": False,
+    # Upstream: Prefs.swift:1521 (pins.folders, on). Live folders are not done.
+    "pins_folders": True,
+    # Upstream: Prefs.swift:1074 (panel.sites, on) and :1076 (panel.site, "").
+    "panel_sites": True,
+    "panel_site": "",
     "home_grid": True,
     "float_minimize": True,
     "float_leave": True,
@@ -195,7 +200,7 @@ BOOL_OPTIONS = ("shield_enabled", "restore_session", "sleep_pinned",
                 "notifications_ask", "search_suggest", "tabs_swipe_back_closes",
                 "layout_cards", "layout_cards_full", "address_shown", "sidebar_player", "sites_styles", "float_minimize", "float_leave",
                 "float_away", "reader_twins", "newtab_recent", "field_window", "newtab_arc", "commandbar", "swipe_history", "pages_capture", "sites_keep", "sidebar_doors_up",
-                "home_grid", "pins_list")
+                "home_grid", "pins_list", "pins_folders", "panel_sites")
 # Choice settings: key -> allowed values.
 CHOICES = {"look": theme.LOOKS, "glyph": GLYPHS, "mail_webmail": webmail.PROVIDERS,
            "peek_modifier": PEEK_MODIFIERS, "engine": ENGINES,
@@ -273,6 +278,10 @@ def check_option(key, value):
         raise ValueError("bad value for setting %r" % (key,))
     if key == "spaces_link_other":
         if linkroutes.clean_other(value) is not None:
+            return value
+        raise ValueError("bad value for setting %r" % (key,))
+    if key == "panel_site":
+        if isinstance(value, str) and panelsites.clean_site(value) == value:
             return value
         raise ValueError("bad value for setting %r" % (key,))
     if key == "keywords":
@@ -529,7 +538,7 @@ def _clean_list(items, shape, allow_empty_url=False):
 _HISTORY_SHAPE = {"url": str, "title": str, "visits": int, "last": (int, float)}
 _BOOKMARK_SHAPE = {"url": str, "title": str}
 _TAB_SHAPE = {"url": str, "title": str, "pinned": bool, "custom_title": str,
-              "home": str, "pin_title": str, "listed": bool}
+              "home": str, "pin_title": str, "listed": bool, "folder": str, "group": str}
 
 
 class Store:
@@ -573,6 +582,7 @@ class Store:
         if isinstance(hosts, list):
             out["shield_paused_hosts"] = [h for h in hosts if isinstance(h, str)]
         out["password_never"] = clean_never(raw.get("password_never"))
+        out["panel_site"] = panelsites.clean_site(raw.get("panel_site"))
         for key, clean in (("downloads_dir", clean_dir), ("search_custom", clean_custom)):
             cleaned = clean(raw.get(key))
             if cleaned is not None:
@@ -848,7 +858,9 @@ class Store:
                 rows = [pins.clean_pin_row(dict(
                             r, custom_title=r["custom_title"][:200]
                             if isinstance(r.get("custom_title"), str) else "",
-                            listed=r.get("listed") is True and r.get("pinned") is True))
+                            listed=r.get("listed") is True and r.get("pinned") is True,
+                            folder=r["folder"] if isinstance(r.get("folder"), str) else "",
+                            group=r["group"] if isinstance(r.get("group"), str) else ""))
                         for r in rows if isinstance(r, dict)]
             return _clean_list(rows, _TAB_SHAPE, allow_empty_url=True)
 

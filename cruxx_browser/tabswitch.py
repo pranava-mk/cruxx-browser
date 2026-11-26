@@ -62,10 +62,16 @@ class SwitchCard(Gtk.Box):
             row.pack_start(label, True, True, 0)
             self.pack_start(row, False, False, 0)
             self.rows.append(row)
+        legend = Gtk.Box(spacing=14)
+        legend.get_style_context().add_class("muted")
+        for key, name in (("W", "Close"), ("R", "Reload"), ("M", "Mute")):
+            legend.pack_start(Gtk.Label(label="Ctrl+%s %s" % (key, name)), False, False, 0)
+        self.pack_start(legend, False, False, 2)
+        self.rows.append(legend)
         self.show_all()
 
     def mark(self, index):
-        for number, row in enumerate(self.rows):
+        for number, row in enumerate(self.rows[:-1]):
             ctx = row.get_style_context()
             if number == index:
                 ctx.add_class("live")
@@ -100,6 +106,51 @@ class TabSwitcher:
         self.index = (self.index + (-1 if backwards else 1)) % len(self.ring)
         if self.card.get_visible():
             self.card.mark(self.index)
+
+    # Upstream: TabSwitcher.swift:16 (Action), :235 (move), :275 (remove),
+    # App.swift:1888. The keys act on the marked card and the switcher stays.
+    def move(self, step):
+        """Mark the next (1) or previous (-1) card. Arrow keys."""
+        if self.ring:
+            self.index = (self.index + step) % len(self.ring)
+            self._show_now()
+
+    def _show_now(self):
+        """Show the card at once, as upstream show() does on a key."""
+        if self._timer:
+            GLib.source_remove(self._timer)
+            self._timer = 0
+        self.card.fill(self.ring)
+        self.card.mark(self.index)
+        self.card.show()
+
+    def act(self, letter):
+        """Ctrl+W close, Ctrl+R reload, Ctrl+M mute the marked tab."""
+        if not self.ring or letter not in ("w", "r", "m"):
+            return False
+        win = self.win
+        target = self.ring[self.index]
+        if target not in win.shown_tabs():
+            return True
+        if letter == "r":
+            if target.view is not None:
+                target.view.reload()
+        elif letter == "m":
+            win.toggle_mute(target)
+        else:
+            if target is win.active:
+                # The tab the walk began on: closing it ends the walk.
+                self.finish(go=False)
+                win.close_tab(target)
+                return True
+            win.close_tab(target)
+            self.ring = [t for t in self.ring if t is not target]
+            if len(self.ring) < 2:
+                self.finish(go=False)
+                return True
+            self.index = min(self.index, len(self.ring) - 1)
+        self._show_now()
+        return True
 
     def _reveal(self):
         self._timer = 0

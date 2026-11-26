@@ -8,13 +8,17 @@ A split pair is two tabs that show side by side.
 import re
 import uuid
 
+from . import pinfolders, spacegrad, tabgroups
+
 DEFAULT_NAME = "Home"
 MAX_SPACES = 9
 NAME_MAX = 40
 RATIO_MIN = 0.15
 RATIO_MAX = 0.85
 RATIO_DEFAULT = 0.5
-SESSION_VERSION = 4
+# 5: pin folders (a space has "folders", a pin row has "folder").
+# 6: tab groups (a space has "groups", a loose tab row has "group").
+SESSION_VERSION = 6
 
 # The colours of a space (upstream Spaces.swift). Index 0 is "None": no wash.
 # Each entry is (name, red, green, blue) with 0..255 channels.
@@ -73,15 +77,22 @@ class Space:
     """The tabs of one space. TABS holds objects with "pinned" and "private"."""
 
     def __init__(self, name=DEFAULT_NAME, icon="", colour=0, space_id=None,
-                 shares_sign_ins=True):
+                 shares_sign_ins=True, gradient=None, strength="subtle"):
         self.name = clean_name(name)
         self.icon = clean_icon(icon, self.name)
         self.colour = clean_colour(colour)
+        # A gradient dict (spacegrad.clean_gradient) or None: the colour stands.
+        self.gradient = spacegrad.clean_gradient(gradient)
+        self.strength = spacegrad.clean_strength(strength)
         # A stable name for the space. The store of its own sign-ins uses it.
         self.id = space_id if valid_id(space_id) else new_id()
         # True: the space uses the main web store. False: it has its own.
         self.shares_sign_ins = bool(shares_sign_ins)
         self.tabs = []
+        # The folders of the pinned rows (pinfolders.sanitized dicts).
+        self.folders = []
+        # The tab groups (tabgroups.sanitized dicts).
+        self.groups = []
         self.active = None
         self.splits = []
         self.last_normal = 0
@@ -212,6 +223,18 @@ def _clean_space(raw, clean_tabs, used=None):
     active = raw.get("active")
     if not isinstance(active, int) or isinstance(active, bool) or not 0 <= active < len(rows):
         active = 0
+    # Folders: validated, then each row keeps a folder id only if the folder is
+    # there and the row is a pinned row. Older sessions have none.
+    folders = pinfolders.sanitized(raw.get("folders"))
+    known = {f["id"] for f in folders}
+    for row in rows:
+        row["folder"] = (pinfolders.clean_folder_id(row.get("folder"), known)
+                         if row.get("pinned") and row.get("listed") else "")
+    groups = tabgroups.sanitized(raw.get("groups"))
+    known_groups = {g["id"] for g in groups}
+    for row in rows:
+        row["group"] = ("" if row.get("pinned")
+                        else tabgroups.clean_group_id(row.get("group"), known_groups))
     name = clean_name(raw.get("name"))
     space_id = raw.get("id")
     if used is None:
@@ -224,6 +247,9 @@ def _clean_space(raw, clean_tabs, used=None):
     return {"name": name, "icon": clean_icon(raw.get("icon"), name), "tabs": rows,
             "active": active, "splits": clean_splits(raw.get("splits"), rows),
             "id": space_id, "colour": clean_colour(raw.get("colour")),
+            "folders": folders, "groups": groups,
+            "gradient": spacegrad.clean_gradient(raw.get("gradient")),
+            "strength": spacegrad.clean_strength(raw.get("strength")),
             "shares_sign_ins": shares if isinstance(shares, bool) else True}
 
 

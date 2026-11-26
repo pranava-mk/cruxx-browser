@@ -13,9 +13,10 @@ gi.require_version("WebKit2", "4.1")
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango, WebKit2  # noqa: E402
 
 from . import (capture, cleanlink, floatvideo, glass, histhold, keymap, linkroutes, little, memory, motion, omnibox,  # noqa: E402
-               pins, player, popups, power, privacy, reorder, security, shortcuts, sidefold, sitestyles, sleep, spaces, store, tabmenu,
+               pinfolders, pins, player, popups, power, privacy, reorder, security, shortcuts, sidefold, sitestyles, sleep, spacegrad, spaces, store, tabgroups, tabmenu,
                tabplace, theme, webmail)
 from .bookmarkbar import BookmarkBar  # noqa: E402
+from .sidepanel import SitePanel  # noqa: E402
 from .downloadbutton import DownloadsButton  # noqa: E402
 from .forms import confirm  # noqa: E402
 from . import passwords as passwords_mod  # noqa: E402
@@ -435,6 +436,7 @@ class Window(Gtk.ApplicationWindow):
         self.float_hint.show()
         self.stack.add_named(self.float_hint, "floating")
         self.panel = Panel(self)
+        self.site_panel = SitePanel(self)
         # Floating things lie over the page, in this order from the bottom.
         self.overlay = CardOverlay()
         self.overlay.add(self.stack)
@@ -497,6 +499,7 @@ class Window(Gtk.ApplicationWindow):
         root.pack_start(self.strip.left, False, False, 0)
         root.pack_start(right, True, True, 0)
         root.pack_start(self.panel, False, False, 0)
+        root.pack_start(self.site_panel, False, False, 0)
         # With "Hide the column until the pointer reaches the edge", the column
         # lies over the page in this overlay. A zone at the edge wakes it.
         # Upstream: Fold.swift:376-409 (hiddenEdge 28 px, columnDwell 50 ms, grace 65 ms).
@@ -643,6 +646,8 @@ class Window(Gtk.ApplicationWindow):
         except (ValueError, OSError) as exc:
             log.warning("setting not saved: %s", exc)
             return False
+        if key == "panel_sites" and not value:
+            self.site_panel.close()
         if key in CLICK_KEYS:
             for tab in self.all_tabs():
                 tab.push_click()
@@ -726,7 +731,7 @@ class Window(Gtk.ApplicationWindow):
             self.strip.update_all(self.active)
         elif key == "float_minimize":
             self._sync_float_buttons()
-        elif key == "pins_list":
+        elif key in ("pins_list", "pins_folders"):
             self.strip.rebuild()
             self.refresh()
         elif key == "sites_styles":
@@ -1111,6 +1116,7 @@ class Window(Gtk.ApplicationWindow):
         self.colors = theme.apply_look(self.omarchy_colors, self.store.settings["look"])
         self._apply_theme()
         self.apply_looks()
+        self.strip.set_wash(self.space)
         for tab in self.all_tabs():
             if tab.view is not None:
                 tab.view.set_background_color(rgba(self.colors["background"]))
@@ -1528,6 +1534,7 @@ class Window(Gtk.ApplicationWindow):
         self._animate = False
         self.refresh()
         self.schedule_save()
+        self.site_panel.follow_space()
 
     def go_to_space(self, index):
         """Go to space INDEX. The pages of the column slide (see spaceswipe.py)."""
@@ -1537,21 +1544,24 @@ class Window(Gtk.ApplicationWindow):
     def cycle_space(self, delta):
         self.go_to_space(spaces.step(self.space_index, len(self.spaces), delta))
 
-    def _make_space(self, name=None, icon="", colour=0, shares_sign_ins=True):
+    def _make_space(self, name=None, icon="", colour=0, shares_sign_ins=True,
+                    gradient=None, strength="subtle"):
         """Add a space at the end, but do not go to it. Return it, or None at the limit."""
         if len(self.spaces) >= spaces.MAX_SPACES:
             return None
         space = spaces.Space(name if name else spaces.next_name(self.spaces), icon,
-                             colour, shares_sign_ins=shares_sign_ins)
+                             colour, shares_sign_ins=shares_sign_ins,
+                             gradient=gradient, strength=strength)
         self.spaces.append(space)
         return space
 
-    def new_space(self, name=None, icon="", colour=0, shares_sign_ins=True, glide=False):
+    def new_space(self, name=None, icon="", colour=0, shares_sign_ins=True, glide=False,
+                  gradient=None, strength="subtle"):
         """Add a space and go to it. Return it, or None at the limit.
 
         With GLIDE the pages slide. Without it the new space is just there.
         """
-        space = self._make_space(name, icon, colour, shares_sign_ins)
+        space = self._make_space(name, icon, colour, shares_sign_ins, gradient, strength)
         if space is None:
             return None
         if glide:
@@ -1579,10 +1589,11 @@ class Window(Gtk.ApplicationWindow):
         if index is None:
             if len(self.spaces) >= spaces.MAX_SPACES:
                 return None
-            def make(name, icon, colour, shares):
+            def make(name, icon, colour, shares, gradient=None, strength="subtle"):
                 if take is None:
-                    return self.new_space(name, icon, colour, shares, glide=True)
-                space = self._make_space(name, icon, colour, shares)
+                    return self.new_space(name, icon, colour, shares, glide=True,
+                                          gradient=gradient, strength=strength)
+                space = self._make_space(name, icon, colour, shares, gradient, strength)
                 if space is not None:
                     self.move_to_space(take, len(self.spaces) - 1)
                     self.go_to_space(len(self.spaces) - 1)
@@ -1594,10 +1605,12 @@ class Window(Gtk.ApplicationWindow):
                 return None
             space = self.spaces[index]
 
-            def save(name, icon, colour, _shares):
+            def save(name, icon, colour, _shares, gradient=None, strength="subtle"):
                 space.name = spaces.clean_name(name, space.name)
                 space.icon = spaces.clean_icon(icon, space.name)
                 space.colour = spaces.clean_colour(colour)
+                space.gradient = spacegrad.clean_gradient(gradient)
+                space.strength = spacegrad.clean_strength(strength)
                 self.refresh()
                 self.schedule_save()
 
@@ -2364,6 +2377,7 @@ class Window(Gtk.ApplicationWindow):
 
     def _sync_strip(self):
         animate, self._animate = self._animate, False
+        self._prune_groups()
         self.strip.sync(self.shown_tabs(), self.active, animate)
         settings = self.store.settings
         self.strip.spacebar.sync(self.spaces, self.space_index, self.side == "top",
@@ -2372,7 +2386,7 @@ class Window(Gtk.ApplicationWindow):
         self.sync_helm()
         self.sync_player()
         if not self.swipe.busy:
-            self.strip.set_wash(self.space.colour)
+            self.strip.set_wash(self.space)
         self._set_title()
 
     def _set_title(self):
@@ -2389,6 +2403,7 @@ class Window(Gtk.ApplicationWindow):
     # tab operations
     def _sort_tabs(self):
         self.tabs.sort(key=lambda t: not t.pinned)
+        self.tabs[:] = tabgroups.arrange(self.tabs)
         spaces.regroup(self.tabs, self.space.splits)
 
     def open_tab(self, url="", private=False, background=False, title="", pinned=False,
@@ -2858,6 +2873,7 @@ class Window(Gtk.ApplicationWindow):
             self._drop_split(split)
             self._show(self.active)
         tab.pinned = True
+        tab.group = ""
         self._sort_tabs()
         self.refresh()
         self.schedule_save()
@@ -2867,6 +2883,8 @@ class Window(Gtk.ApplicationWindow):
         if not tab.pinned or tab not in self.tabs or tab.listed == bool(on):
             return
         tab.listed = bool(on)
+        if not tab.listed:
+            tab.folder = ""
         self.refresh()
         self.schedule_save()
 
@@ -2891,6 +2909,7 @@ class Window(Gtk.ApplicationWindow):
             return
         tab.pinned = False
         tab.listed = False
+        tab.folder = ""
         self._sort_tabs()
         self.refresh()
         self.schedule_save()
@@ -3626,11 +3645,15 @@ class Window(Gtk.ApplicationWindow):
             rows.append({
                 "name": space.name, "icon": space.icon, "active": active,
                 "id": space.id, "colour": space.colour,
+                "gradient": space.gradient, "strength": space.strength,
                 "shares_sign_ins": space.shares_sign_ins,
                 "tabs": [{"url": t.url, "title": t.page_title, "pinned": t.pinned,
                           "custom_title": t.custom_title, "home": t.home,
                           "pin_title": t.pin_title,
-                          "listed": bool(t.pinned and t.listed)} for t in normal],
+                          "listed": bool(t.pinned and t.listed),
+                          "folder": t.folder if t.pinned and t.listed else "",
+                          "group": t.group if not t.pinned else ""} for t in normal],
+                "folders": space.folders, "groups": space.groups,
                 # A pair with a private tab is not saved.
                 "splits": spaces.split_rows(normal, space.splits)})
         now = rows[self.space_index]
@@ -3656,7 +3679,8 @@ class Window(Gtk.ApplicationWindow):
         restored = []
         for entry in session["spaces"]:
             space = spaces.Space(entry["name"], entry["icon"], entry["colour"],
-                                 entry["id"], entry["shares_sign_ins"])
+                                 entry["id"], entry["shares_sign_ins"],
+                                 entry.get("gradient"), entry.get("strength"))
             rows = entry["tabs"] if self.store.settings["restore_session"] else []
             for row in rows:
                 tab = Tab(self, row["url"], row["title"], row["pinned"])
@@ -3664,7 +3688,11 @@ class Window(Gtk.ApplicationWindow):
                 tab.home = row["home"]
                 tab.pin_title = row["pin_title"]
                 tab.listed = bool(row.get("listed") is True and row["pinned"])
+                tab.folder = row.get("folder", "") if tab.listed else ""
+                tab.group = row.get("group", "") if not row["pinned"] else ""
                 space.tabs.append(tab)
+            space.folders = entry.get("folders", [])
+            space.groups = entry.get("groups", [])
             space.tabs.sort(key=lambda t: not t.pinned)
             if space.tabs:
                 space.last_normal = min(entry["active"], len(space.tabs) - 1)
@@ -3715,6 +3743,12 @@ class Window(Gtk.ApplicationWindow):
         if name in ("escape", "Escape") and self.tab_switcher.is_active():
             self.tab_switcher.finish(go=False)
             return True
+        if self.tab_switcher.is_active() and not alt:
+            if ctrl and not shift and self.tab_switcher.act(name):
+                return True
+            if not ctrl and name in ("Left", "Right", "Up", "Down"):
+                self.tab_switcher.move(-1 if name in ("Left", "Up") else 1)
+                return True
         if name == "escape" or name == "Escape":
             if (self._fullscreen and self.store.settings["fullscreen_escape_twice"]
                     and time.monotonic() - self._esc_armed > ESC_TWICE_S):
@@ -3961,6 +3995,16 @@ class Window(Gtk.ApplicationWindow):
             "pinned": tab.pinned,
             "pin_rows": bool(self.store.settings["pins_list"]),
             "listed": tab.listed,
+            "panel_ok": bool(self.store.settings["panel_sites"] and not tab.private
+                             and tab.url and tab.url.startswith(("http://", "https://"))),
+            "group_ok": bool(not tab.pinned and not tab.private and tab in self.tabs
+                             and not tab.floating),
+            "group_list": bool(self.space.groups),
+            "in_group": bool(tab.group),
+            "folder_ok": self.takes_folder(tab),
+            "can_make_folder": pinfolders.can_make(tab.folder, self.space.folders),
+            "folder_list": bool(self.space.folders),
+            "in_folder": bool(tab.folder),
             "wandered": tab.wandered,
             "private": tab.private,
             "pinnable": shown,
@@ -3993,6 +4037,11 @@ class Window(Gtk.ApplicationWindow):
             "rehome": lambda *_: self.pin_rehome(tab),
             "unpin": lambda *_: self.unpin_tab(tab),
             "listed": lambda *_: self.set_pin_listed(tab, not tab.listed),
+            "panel": lambda *_: self.open_in_side_panel(tab),
+            "group_new": lambda *_: self.new_tab_group(tab),
+            "group_out": lambda *_: self.add_to_tab_group(tab, ""),
+            "folder_new": lambda *_: self.new_pin_folder(holding=tab),
+            "folder_out": lambda *_: self.move_pin_to_folder(tab, ""),
             "pin": lambda *_: self.pin_tab(tab),
             "swap": lambda *_: self.swap_split(tab),
             "separate": lambda *_: self.separate_split(tab),
@@ -4027,12 +4076,196 @@ class Window(Gtk.ApplicationWindow):
             elif key == "move":
                 item = Gtk.MenuItem(label=label)
                 item.set_submenu(self._move_menu(tab))
+            elif key == "group_move":
+                item = Gtk.MenuItem(label=label)
+                sub = Gtk.Menu()
+                for group in self.space.groups:
+                    entry = Gtk.MenuItem(label=group["name"])
+                    entry.set_sensitive(group["id"] != tab.group)
+                    entry.connect("activate", lambda _i, g=group["id"]: self.add_to_tab_group(tab, g))
+                    sub.append(entry)
+                item.set_submenu(sub)
+            elif key == "folder_move":
+                item = Gtk.MenuItem(label=label)
+                item.set_submenu(self._folder_menu(tab))
             else:
                 item = Gtk.MenuItem(label=label)
                 item.connect("activate", actions[key])
             item.set_sensitive(enabled)
             menu.append(item)
         return menu
+
+    def _folder_menu(self, tab):
+        """Return the submenu with the folders that TAB can go into."""
+        sub = Gtk.Menu()
+        folders = pinfolders.sanitized(self.space.folders)
+        for kind, folder, depth in pinfolders.lines([], folders):
+            if kind != "folder":
+                continue
+            item = Gtk.MenuItem(label="\u2003" * depth + folder["name"])
+            item.set_sensitive(folder["id"] != tab.folder)
+            item.connect("activate", lambda _i, f=folder["id"]: self.move_pin_to_folder(tab, f))
+            sub.append(item)
+        return sub
+
+    # tab groups (tabgroups.py). Upstream: TabGroups.swift
+    def _prune_groups(self):
+        """Drop the groups that hold no tab. A group needs a member."""
+        for space in self.spaces:
+            used = {t.group for t in space.tabs if t.group and not t.pinned}
+            if any(g["id"] not in used for g in space.groups):
+                space.groups = [g for g in space.groups if g["id"] in used]
+                self.schedule_save()
+
+    def new_tab_group(self, tab, name=tabgroups.DEFAULT_NAME):
+        """Add TAB to a new group. Return the group id, or None."""
+        if tab.pinned or tab not in self.tabs or len(self.space.groups) >= tabgroups.MAX_GROUPS:
+            return None
+        made = tabgroups.make(name)
+        self.space.groups.append(made)
+        self.add_to_tab_group(tab, made["id"])
+        return made["id"]
+
+    def add_to_tab_group(self, tab, group_id):
+        """Put the loose tab TAB in a group ("" takes it out)."""
+        if tab.pinned or tab not in self.tabs:
+            return False
+        if group_id and not any(g["id"] == group_id for g in self.space.groups):
+            return False
+        tab.group = group_id
+        self._sort_tabs()
+        self.refresh()
+        self.schedule_save()
+        return True
+
+    def new_tab_in_group(self, group_id):
+        if not any(g["id"] == group_id for g in self.space.groups):
+            return None
+        tab = self.open_tab()
+        self.add_to_tab_group(tab, group_id)
+        return tab
+
+    def rename_tab_group(self, group_id, name):
+        name = " ".join(name.split()) if isinstance(name, str) else ""
+        for group in self.space.groups:
+            if group["id"] == group_id and name:
+                group["name"] = tabgroups.clean_name(name)
+                self.refresh()
+                self.schedule_save()
+                return True
+        return False
+
+    def toggle_tab_group(self, group_id):
+        for group in self.space.groups:
+            if group["id"] == group_id:
+                group["collapsed"] = not group["collapsed"]
+                self.refresh()
+                self.schedule_save()
+                return True
+        return False
+
+    def set_tab_group_colour(self, group_id, colour):
+        for group in self.space.groups:
+            if group["id"] == group_id:
+                group["colour"] = tabgroups.clean_colour(colour)
+                self.refresh()
+                self.schedule_save()
+                return True
+        return False
+
+    def remove_tab_group(self, group_id):
+        """Ungroup Tabs: the tabs stay, the group goes."""
+        for tab in self.tabs:
+            if tab.group == group_id:
+                tab.group = ""
+        self.space.groups = [g for g in self.space.groups if g["id"] != group_id]
+        self.refresh()
+        self.schedule_save()
+
+    def close_tab_group(self, group_id):
+        """Close Group: close each tab in it, then the group goes."""
+        for tab in [t for t in self.tabs if t.group == group_id]:
+            self.close_tab(tab)
+        self.space.groups = [g for g in self.space.groups if g["id"] != group_id]
+        self.refresh()
+        self.schedule_save()
+
+    # pin folders (pinfolders.py). Upstream: BrowserPinFolders.swift
+    def takes_folder(self, tab):
+        """Can TAB go in a folder: a row of this space, with the settings on?
+
+        Upstream: BrowserPinFolders.swift:96 (takesFolder). A pin of another
+        space (shown in every space) and a pin in a split stay at the top.
+        """
+        settings = self.store.settings
+        return bool(settings["pins_list"] and settings["pins_folders"]
+                    and tab.pinned and tab.listed and tab in self.space.tabs
+                    and self.split_of(tab) is None)
+
+    def new_pin_folder(self, name=pinfolders.DEFAULT_NAME, parent="", holding=None):
+        """Make a folder inside PARENT, or beside HOLDING, holding it. Return its id or None.
+
+        Upstream: BrowserPinFolders.swift:104 (newPinFolder). Beside a pin in
+        the deepest folder: one level up.
+        """
+        folders = self.space.folders
+        if holding is not None and not self.takes_folder(holding):
+            return None
+        asked = bool(parent)
+        parent = parent or (holding.folder if holding is not None else "")
+        if parent and not any(f["id"] == parent for f in folders):
+            parent = ""
+        if parent and not pinfolders.can_make(parent, folders):
+            if asked:
+                return None
+            parent = next((f["parent"] for f in folders if f["id"] == parent), "")
+        if not pinfolders.can_make(parent, folders):
+            return None
+        made = pinfolders.make(name, parent)
+        folders.append(made)
+        if holding is not None:
+            holding.folder = made["id"]
+        self.refresh()
+        self.schedule_save()
+        return made["id"]
+
+    def rename_pin_folder(self, folder_id, name):
+        name = " ".join(name.split()) if isinstance(name, str) else ""
+        for folder in self.space.folders:
+            if folder["id"] == folder_id and name:
+                folder["name"] = pinfolders.clean_name(name)
+                self.refresh()
+                self.schedule_save()
+                return True
+        return False
+
+    def toggle_pin_folder(self, folder_id):
+        for folder in self.space.folders:
+            if folder["id"] == folder_id:
+                folder["collapsed"] = not folder["collapsed"]
+                self.refresh()
+                self.schedule_save()
+                return True
+        return False
+
+    def delete_pin_folder(self, folder_id):
+        """Delete a folder. What it held goes up one level. No pin closes."""
+        space = self.space
+        if not any(f["id"] == folder_id for f in space.folders):
+            return
+        space.folders = pinfolders.removing(folder_id, space.folders, space.tabs)
+        self.refresh()
+        self.schedule_save()
+
+    def move_pin_to_folder(self, tab, folder_id):
+        """Put the pin row TAB in a folder ("" is the top)."""
+        if folder_id and (not self.takes_folder(tab)
+                          or not any(f["id"] == folder_id for f in self.space.folders)):
+            return False
+        tab.folder = folder_id
+        self.refresh()
+        self.schedule_save()
+        return True
 
     def _move_menu(self, tab):
         """Return the submenu with the spaces that TAB can go to."""
@@ -4246,6 +4479,16 @@ class Window(Gtk.ApplicationWindow):
 
     def _open_private(self):
         self.open_tab(private=True)
+
+    def toggle_site_panel(self):
+        """Show or close the website in the side panel. Upstream: toggleSitePanel."""
+        return self.site_panel.toggle()
+
+    def open_in_side_panel(self, tab):
+        """Show the page of TAB in the side panel. Upstream: openInSidePanel."""
+        if tab.private or not tab.url or tab.url == "about:blank":
+            return False
+        return self.site_panel.show_site(tab.url)
 
     def _toggle_bookmarks(self):
         self.panel.toggle("bookmarks")
