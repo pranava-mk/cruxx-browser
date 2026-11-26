@@ -26,7 +26,7 @@ from .spaceswipe import SpaceSwipe  # noqa: E402
 from .tabswitch import TabSwitcher  # noqa: E402
 from .tab import Tab, js_call, read_resource, rgba  # noqa: E402
 from .wallview import WallView  # noqa: E402
-from .widgets import Glyph  # noqa: E402
+from .widgets import Glyph, rounded_path  # noqa: E402
 
 log = logging.getLogger(__name__)
 CLOSED_CAP = 25
@@ -263,6 +263,22 @@ class Panel(Gtk.Revealer):
         self.populate()
 
 
+class CardOverlay(Gtk.Overlay):
+    """The page area. With a radius it draws clipped to rounded corners (the page as a card)."""
+
+    radius = 0
+
+    def do_draw(self, cr):
+        if not self.radius:
+            return Gtk.Overlay.do_draw(self, cr)
+        cr.save()
+        rounded_path(cr, 0, 0, self.get_allocated_width(), self.get_allocated_height(), self.radius)
+        cr.clip()
+        result = Gtk.Overlay.do_draw(self, cr)
+        cr.restore()
+        return result
+
+
 class Window(Gtk.ApplicationWindow):
     def __init__(self, app, opts, data):
         super().__init__(application=app, title="cruxx browser")
@@ -412,7 +428,7 @@ class Window(Gtk.ApplicationWindow):
         self.stack.add_named(self.float_hint, "floating")
         self.panel = Panel(self)
         # Floating things lie over the page, in this order from the bottom.
-        self.overlay = Gtk.Overlay()
+        self.overlay = CardOverlay()
         self.overlay.add(self.stack)
         # The wall lies over a blank tab. A click goes through to the page.
         self.wall = WallView()
@@ -466,6 +482,7 @@ class Window(Gtk.ApplicationWindow):
         right.pack_start(self.bars, False, False, 0)
         self.strip.side.pack_start(self.bm_side, False, False, 0)
         self.strip.side.reorder_child(self.bm_side, 1)
+        self.strip.side.reorder_child(self.strip.side_address, 1)
         right.pack_start(self.overlay, True, True, 0)
         root = Gtk.Box()
         self.root = root
@@ -683,6 +700,13 @@ class Window(Gtk.ApplicationWindow):
             self.strip.place_top_helm(value)
         elif key == "foot_profile_hidden":
             self.refresh()
+        elif key in ("layout_cards", "layout_cards_full"):
+            self.apply_cards()
+        elif key in ("address_shown", "address_width"):
+            self.sync_helm()
+        elif key == "autoscroll":
+            for tab in self.all_tabs():
+                tab.push_autoscroll()
         elif key == "tabs_reading":
             for tab in self.all_tabs():
                 tab.push_reading()
@@ -1950,6 +1974,7 @@ class Window(Gtk.ApplicationWindow):
         self._place_column()
         self.strip.place_top_helm(self.store.settings["toolbar_left"])
         self.sync_helm()
+        self.apply_cards()
         self.refresh()
 
     def _folds_to_icons(self):
@@ -2049,6 +2074,14 @@ class Window(Gtk.ApplicationWindow):
         self.strip.sync_helm(bool(view and view.can_go_back()),
                              bool(view and view.can_go_forward()),
                              bool(view and view.is_loading()))
+        settings = self.store.settings
+        self.strip.sync_address(settings["address_shown"], settings["address_width"],
+                                sidefold.address_text(self.active.url if self.active else ""))
+
+    def address_entry_used(self):
+        """The always-visible address entry got a click or focus: show the field and its list."""
+        if self.active is not None and not self.prompt.is_open():
+            self.focus_omnibox()
 
     def load_progress(self, tab):
         """A page made progress. Move the loading line if this tab is in front."""
@@ -2108,6 +2141,31 @@ class Window(Gtk.ApplicationWindow):
 
     def _on_state(self, _w, event):
         self._fullscreen = bool(event.new_window_state & Gdk.WindowState.FULLSCREEN)
+        self.apply_cards()
+
+    def as_cards(self):
+        """True if the page is a card: tabs down the side, the switch on, not full screen.
+
+        Upstream: Browser.swift:3106 (asCards). With the column hidden the card goes
+        edge to edge (App.swift:843, edgeToEdge).
+        """
+        settings = self.store.settings
+        return (self.side == "left" and settings["layout_cards"]
+                and (not getattr(self, "_fullscreen", False) or settings["layout_cards_full"])
+                and self.strip_visible)
+
+    def apply_cards(self):
+        """Give the page area the card gap and corners, or take them away.
+
+        Upstream: Design.swift:172-173 (cardGap 8, cardRadius 10), App.swift:846-855:
+        the gap is on the side away from the column and along the bottom.
+        """
+        on = self.as_cards()
+        self.overlay.set_margin_end(8 if on else 0)
+        self.overlay.set_margin_bottom(8 if on else 0)
+        # Upstream: Design.swift:173 (cardRadius 10).
+        self.overlay.radius = 10 if on else 0
+        self.overlay.queue_draw()
 
     # strip
     def refresh(self):
@@ -2164,6 +2222,8 @@ class Window(Gtk.ApplicationWindow):
             url = self.clean_url(url, private)
         settings = self.store.settings
         tab = Tab(self, url, title, pinned, private)
+        # A tab that a link opened keeps its opener (setting "Swipe back closes ...").
+        tab.opener = opener if link else None
         self._animate = not self._no_anim
         self._undo_ok = False
         index = tabplace.insert_index(
@@ -2519,7 +2579,9 @@ class Window(Gtk.ApplicationWindow):
             getattr(self, offer["method"])()
         self.show_field_if_blank()
 
-    def close_tab(self, tab):
+    def close_tab(self, tab, going_back=False):
+        """Close TAB. GOING_BACK: land on the tab seen before, as a swipe back does
+        (Upstream: Browser.swift:5412, close(_:goingBack:))."""
         if tab not in self.shown_tabs():
             return
         if tab.pinned:
@@ -2546,7 +2608,7 @@ class Window(Gtk.ApplicationWindow):
         if tab is self.active or not self.tabs:
             chosen = tabplace.after_close(
                 self.tabs, index, self.space.previous,
-                settings["tabs_close_goes_back"], settings["tabs_new_after_last"],
+                settings["tabs_close_goes_back"] or going_back, settings["tabs_new_after_last"],
                 partner)
             if chosen is None:
                 self.open_tab()
@@ -2960,6 +3022,11 @@ class Window(Gtk.ApplicationWindow):
     def ask_permission(self, tab, request):
         if isinstance(request, WebKit2.PointerLockPermissionRequest):
             request.allow()
+            return True
+        if (isinstance(request, WebKit2.NotificationPermissionRequest)
+                and not self.store.settings["notifications_ask"]):
+            # Upstream: Prefs.swift:464. Off: no prompt, no saved answer.
+            request.deny()
             return True
         kinds = None
         if isinstance(request, WebKit2.UserMediaPermissionRequest):
@@ -3477,6 +3544,26 @@ class Window(Gtk.ApplicationWindow):
                 "keep_awake": enabled and self.is_kept_awake(tab)})
         for index in sleep.candidates(infos, now, wanted):
             self.sleep_tab(everything[index])
+        self.close_left_alone(now, visible)
+
+    def close_left_alone(self, now, visible):
+        """Close the tabs of this space that nobody went to for the set time.
+
+        Upstream: Closing.swift:55-70 (closeLeftAlone). Each one goes to the list that
+        Ctrl+Shift+T reads (close_tab). The tabs of other spaces are not closed.
+        """
+        hours = self.store.settings["tabs_close_after"]
+        if not hours:
+            return
+        mine = list(self.tabs)
+        infos = [{"id": index, "selected": tab in visible or tab.floating,
+                  "last_active": tab.last_active, "pinned": tab.pinned,
+                  "playing": bool(tab.view is not None and tab.view.is_playing_audio()),
+                  "downloading": self._download_pending(tab), "blank": self._is_blank(tab),
+                  "named": bool(tab.custom_title), "private": tab.private}
+                 for index, tab in enumerate(mine)]
+        for index in sleep.close_candidates(infos, now, hours):
+            self.close_tab(mine[index])
 
     def sleep_tab(self, tab):
         """Save the state of TAB and destroy its WebView. The row stays."""
@@ -3744,8 +3831,15 @@ class Window(Gtk.ApplicationWindow):
             self.schedule_save()
 
     def _back(self):
-        if self.active and self.active.view and self.active.view.can_go_back():
-            self.active.view.go_back()
+        tab = self.active
+        if not (tab and tab.view):
+            return
+        if tabplace.back_closes(self.store.settings["tabs_swipe_back_closes"],
+                                tab.opener is not None and not tab.pinned and not tab.peek,
+                                tab.view.can_go_back()):
+            self.close_tab(tab, going_back=True)
+        elif tab.view.can_go_back():
+            tab.view.go_back()
 
     def _forward(self):
         if self.active and self.active.view and self.active.view.can_go_forward():

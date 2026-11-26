@@ -193,6 +193,8 @@ menuitem:hover {{ background-color: {wash}; }}
 .cruxx-row, .cruxx-pin, .cruxx-new, .cruxx-door {{
   border-radius: 9px; background-color: transparent;
   transition: background-color {quick}, color {quick}; }}
+.cruxx-addr {{ background-color: {hover}; border: none; border-radius: 8px; box-shadow: none;
+  padding: 0 10px; min-height: 26px; font-size: 12.5px; color: {foreground}; }}
 .cruxx-row label, .cruxx-new label {{ transition: color {quick}; }}
 .cruxx-row label, .cruxx-new label {{ font-size: 12.5px; color: {muted_ink}; }}
 .cruxx-row.hover {{ background-color: {hover}; }}

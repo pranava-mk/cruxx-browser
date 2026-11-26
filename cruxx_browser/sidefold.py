@@ -108,3 +108,34 @@ class EdgeHover:
         """Forget all: the column is hidden and no timer is wanted."""
         self.shown = False
         self.pending = None
+
+
+# Always-visible address entry: width in px (setting "address_width").
+ADDRESS_MIN = 240
+ADDRESS_MAX = 900
+ADDRESS_DEFAULT = 420
+
+
+def clean_address_width(value):
+    """Return VALUE as an address width (an int in range), or None if it is not valid."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if value != value or value in (float("inf"), float("-inf")):
+        return None
+    return int(min(ADDRESS_MAX, max(ADDRESS_MIN, round(value))))
+
+
+def address_text(url):
+    """Return URL as the entry shows it: no scheme, no "www.", no lone slash at the end."""
+    text = url or ""
+    if text == "about:blank":
+        return ""
+    for scheme in ("https://", "http://"):
+        if text.lower().startswith(scheme):
+            text = text[len(scheme):]
+            break
+    if text.startswith("www."):
+        text = text[4:]
+    if text.endswith("/") and text.count("/") == 1:
+        text = text[:-1]
+    return text

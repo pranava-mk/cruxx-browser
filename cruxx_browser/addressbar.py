@@ -13,7 +13,7 @@ gi.require_version("Gdk", "3.0")
 gi.require_version("Pango", "1.0")
 from gi.repository import Gdk, Gtk, Pango  # noqa: E402
 
-from . import commands, motion, omnibox, sitesearch, store  # noqa: E402
+from . import commands, motion, omnibox, sitesearch, store, suggestfetch  # noqa: E402
 from .widgets import Glyph, Mark, letter_for, track_hover  # noqa: E402
 
 FIELD_WIDTH = 560
@@ -204,6 +204,43 @@ class Prompt:
 
 class AddressPrompt(Prompt):
     placeholder = "Search or enter address"
+
+    def __init__(self, win):
+        super().__init__(win)
+        # Suggestions from the engine: off unless the setting is on (see suggest.py).
+        self.fetcher = suggestfetch.Fetcher(self._suggested)
+
+    def _refill(self):
+        super()._refill()
+        text = self.entry.get_text()
+        if self._open and text.strip():
+            tab = self.win.active
+            self.fetcher.ask(self.win.store.settings, text, bool(tab and tab.private))
+        else:
+            self.fetcher.cancel()
+
+    def close(self):
+        self.fetcher.cancel()
+        super().close()
+
+    def _suggested(self, asked, words):
+        """Add the engine rows under the others. Ignore a late reply for other text."""
+        if not self._open or self.entry.get_text().strip() != asked:
+            return
+        have = {row.offer["label"].lower() for row in self.rows}
+        engine, custom = omnibox.engine_of(self.win.store.settings)
+        for word in words:
+            if word.lower() in have:
+                continue
+            offer = {"kind": "search", "title": "", "symbol": "search", "label": word,
+                     "url": omnibox.search_url(word, engine, custom)}
+            row = OfferRow(offer, lambda r: self.take(r.offer))
+            self.list.pack_start(row, False, False, 0)
+            self.rows.append(row)
+        if self.rows:
+            self.list_card.show()
+            self.list.show()
+        self._paint()
 
     def offers(self, text):
         win = self.win

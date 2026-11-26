@@ -61,6 +61,8 @@ class Tab:
         # The mute state lives on the tab. A new WebView gets it (see ensure_view).
         self.muted = False
         self.last_active = time.monotonic()
+        # The tab that a link opened this one from, or None.
+        self.opener = None
         self.manager = None
         # Pending sign-in of this tab. Memory only. See passwords.py.
         self.pw_pending = None
@@ -280,6 +282,12 @@ class Tab:
                 js_call(read_resource("reading.js"), {"on": True}),
                 WebKit2.UserContentInjectedFrames.TOP_FRAME,
                 WebKit2.UserScriptInjectionTime.START, WORLD, None, None))
+        if self.win.store.settings["autoscroll"]:
+            # Upstream: AutoScroll.swift. Top frame only, in the isolated world.
+            self.manager.add_script(WebKit2.UserScript.new_for_world(
+                js_call(read_resource("autoscroll.js"), None),
+                WebKit2.UserContentInjectedFrames.TOP_FRAME,
+                WebKit2.UserScriptInjectionTime.END, WORLD, None, None))
         if self.private or self.win.store.settings["privacy_gpc"]:
             # The page world: a site reads navigator.globalPrivacyControl there.
             self.manager.add_script(WebKit2.UserScript.new(
@@ -311,6 +319,17 @@ class Tab:
             return
         self.update_hidden_script()
         self.run_in_world(js_call(read_resource("click.js"), self.click_config()))
+
+    def push_autoscroll(self):
+        """Match this tab to the setting "Scroll with the middle button" now."""
+        if self.view is None:
+            return
+        self.update_hidden_script()
+        if self.win.store.settings["autoscroll"]:
+            self.run_in_world(js_call(read_resource("autoscroll.js"), None))
+        else:
+            # Upstream: AutoScroll.swift:15 (off).
+            self.run_in_world("window.__searchAutoScrollOff = true;")
 
     def push_reading(self):
         """Match this tab to the setting "Show how far you have read" now."""

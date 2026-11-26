@@ -45,3 +45,13 @@ def after_close(tabs, index, previous, go_back=False, new_after_last=False, part
     if go_back and previous in tabs:
         return previous
     return tabs[min(index, len(tabs) - 1)]
+
+
+def back_closes(setting, has_opener, can_go_back):
+    """Return True if Back must close the tab and go to its opener.
+
+    This is the setting "Swipe back closes a tab that a link opened". The tab
+    needs an opener that is still open, and no page to go back to.
+    Upstream: Browser.swift:5384-5405 (armSwipeClose), default on (Prefs.swift:1432).
+    """
+    return bool(setting and has_opener and not can_go_back)

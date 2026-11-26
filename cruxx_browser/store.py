@@ -123,6 +123,17 @@ DEFAULT_SETTINGS = {
     "toolbar_left": False,
     "foot_profile_hidden": False,
     "tabs_reading": False,
+    # Upstream: Prefs.swift:1415 (never), :1438 (true), :1432 (true), :1382-1383
+    # (cards on, not in full screen), :1437 (off), :1384 (off). Autoscroll: off.
+    "tabs_close_after": 0,
+    "autoscroll": False,
+    "notifications_ask": True,
+    "search_suggest": False,
+    "tabs_swipe_back_closes": True,
+    "layout_cards": True,
+    "layout_cards_full": False,
+    "address_shown": False,
+    "address_width": sidefold.ADDRESS_DEFAULT,
 }
 # Search engines that the omnibox knows. A test keeps this in step.
 ENGINES = ("duckduckgo", "google", "brave", "startpage", "kagi", "bing", "ecosia",
@@ -150,7 +161,9 @@ BOOL_OPTIONS = ("shield_enabled", "restore_session", "sleep_pinned",
                 "sidebar_narrow_icons", "sidebar_fold_button", "helm_back_hidden",
                 "helm_forward_hidden", "helm_reload_hidden", "toolbar_left",
                 "foot_profile_hidden", "tabs_reading", "spaces_links", "links_ask",
-                "links_little", "launcher_little", "tabs_popup_windows")
+                "links_little", "launcher_little", "tabs_popup_windows", "autoscroll",
+                "notifications_ask", "search_suggest", "tabs_swipe_back_closes",
+                "layout_cards", "layout_cards_full", "address_shown")
 # Choice settings: key -> allowed values.
 CHOICES = {"look": theme.LOOKS, "glyph": GLYPHS, "mail_webmail": webmail.PROVIDERS,
            "peek_modifier": PEEK_MODIFIERS, "engine": ENGINES,
@@ -252,6 +265,15 @@ def check_option(key, value):
         raise ValueError("bad value for setting %r" % (key,))
     if key == "sidebar_width":
         if isinstance(value, int) and sidefold.clean_width(value) == value:
+            return value
+        raise ValueError("bad value for setting %r" % (key,))
+    if key == "tabs_close_after":
+        if sleep.clean_close_hours(value) == value and not isinstance(value, bool):
+            return value
+        raise ValueError("bad value for setting %r" % (key,))
+    if key == "address_width":
+        if (isinstance(value, int) and not isinstance(value, bool)
+                and sidefold.clean_address_width(value) == value):
             return value
         raise ValueError("bad value for setting %r" % (key,))
     if key == "page_zoom":
@@ -545,6 +567,10 @@ class Store:
         width = sidefold.clean_width(raw.get("sidebar_width"))
         if width is not None:
             out["sidebar_width"] = width
+        out["tabs_close_after"] = sleep.clean_close_hours(raw.get("tabs_close_after"))
+        awidth = sidefold.clean_address_width(raw.get("address_width"))
+        if awidth is not None:
+            out["address_width"] = awidth
         for key in BOOL_OPTIONS:
             if isinstance(raw.get(key), bool):
                 out[key] = raw[key]

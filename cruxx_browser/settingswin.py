@@ -14,7 +14,7 @@ gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
 from . import (__version__, defaults, importer, keymap, linkroutes, omnibox, popups, privacy,  # noqa: E402
-               settingsindex as index, shortcuts, sitesearch, store, wall, webmail)
+               settingsindex as index, shortcuts, sidefold, sitesearch, sleep, store, wall, webmail)
 from .forms import button, choice, confirm, label, switch  # noqa: E402
 
 log = logging.getLogger(__name__)
@@ -31,6 +31,9 @@ WALL_TEXT = (("off", "Off"), ("omarchy", "Omarchy wallpaper"), ("color", "Colour
              ("gradient", "Gradient"), ("picture", "Picture"))
 SLEEP_TEXT = {0: "Never", 15: "15 minutes", 30: "30 minutes", 60: "1 hour",
               120: "2 hours"}
+# Upstream: Prefs.swift:62-70 (TabLife titles).
+CLOSE_TEXT = {0: "Never", 12: "After 12 hours", 24: "After a day", 168: "After a week",
+              720: "After a month"}
 LIT_MS = 1400
 LOOK_TEXT = (("system", "Omarchy theme"), ("light", "Light"), ("dark", "Dark"))
 GLYPH_TEXT = (("icon", "Icon of the site"), ("letters", "A letter"))
@@ -736,6 +739,17 @@ class SettingsWindow(Gtk.Window):
             items.append((str(int(current)), "%d minutes" % current))
         return choice(items, str(int(current)),
                       lambda v: self._set("sleep_after_min", int(v)))
+
+    def _c_tabs_close_after(self):
+        items = [(str(h), CLOSE_TEXT[h]) for h in sleep.CLOSE_CHOICES]
+        return choice(items, str(self._opt("tabs_close_after")),
+                      lambda v: self._set("tabs_close_after", int(v)))
+
+    def _c_address_width(self):
+        spin = Gtk.SpinButton.new_with_range(sidefold.ADDRESS_MIN, sidefold.ADDRESS_MAX, 10)
+        spin.set_value(self._opt("address_width"))
+        spin.connect("value-changed", lambda s: self._set("address_width", int(s.get_value())))
+        return spin
 
     def _c_links_peek(self):
         return choice([(k, PEEK_TEXT[k]) for k in store.PEEK_MODIFIERS],

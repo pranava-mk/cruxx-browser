@@ -711,6 +711,32 @@ class Helm(Gtk.Box):
                              (self.fold, self.back, self.forward, self.reload)))
 
 
+class AddressEntry(Gtk.Entry):
+    """The always-visible address entry (setting "Always show the address bar").
+
+    It shows the address of the page. A click or focus shows the address field
+    and its suggestion list (the same code as Ctrl+L), so Enter goes through the
+    same omnibox. New code: upstream has no entry like it (AddressLine.swift is
+    a line inside each tab row).
+    """
+
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self.set_editable(False)
+        self.set_has_frame(False)
+        self.set_placeholder_text("Search or enter address")
+        self.set_valign(Gtk.Align.CENTER)
+        self.get_style_context().add_class("cruxx-addr")
+        self.set_no_show_all(True)
+        self.connect("focus-in-event", self._used)
+        self.connect("button-press-event", self._used)
+
+    def _used(self, *_args):
+        GLib.idle_add(self.win.address_entry_used)
+        return False
+
+
 class TabStrip:
     """Holds the left column and the top strip. Only one is shown."""
 
@@ -774,6 +800,11 @@ class TabStrip:
         self.side_helm.set_margin_start(SIDE_PAD)
         self.side_helm.set_margin_top(8)
         side.pack_start(self.side_helm, False, False, 0)
+        self.side_address = AddressEntry(win)
+        self.side_address.set_margin_start(SIDE_PAD)
+        self.side_address.set_margin_end(SIDE_PAD)
+        self.side_address.set_margin_top(6)
+        side.pack_start(self.side_address, False, False, 0)
         side.pack_start(self.left_pager, True, True, 0)
         side.pack_start(self.left_foot, False, False, 0)
         # The name of a space shows for a moment over the foot, after a switch.
@@ -838,6 +869,9 @@ class TabStrip:
         self.top_helm = Helm(win)
         self.top_helm.set_margin_start(8)
         top_inner.pack_start(self.top_helm, False, False, 0)
+        self.top_address = AddressEntry(win)
+        self.top_address.set_margin_start(8)
+        top_inner.pack_start(self.top_address, False, False, 0)
         self.top_capsule = Gtk.Label()
         self.top_capsule.get_style_context().add_class("cruxx-capsule")
         self.top_capsule.set_no_show_all(True)
@@ -1140,13 +1174,25 @@ class TabStrip:
             helm.sync(settings, can_back, can_forward, loading,
                       helm is self.side_helm and self.icons)
 
+    def sync_address(self, shown, width, text):
+        """Show or hide the address entries, set the top width and the text."""
+        self.side_address.set_visible(shown and not self.icons)
+        self.top_address.set_visible(shown)
+        self.top_address.set_size_request(sidefold.clean_address_width(width) or sidefold.ADDRESS_DEFAULT, -1)
+        for entry in (self.side_address, self.top_address):
+            if entry.get_text() != text:
+                entry.set_text(text)
+
     def place_top_helm(self, left):
         """Put the buttons at the left end of the top strip, or before its right end."""
         box = self.top_inner
         helm = self.top_helm
-        box.reorder_child(helm, 0 if left else 1)
+        box.reorder_child(self.top_address, 0)
+        box.reorder_child(helm, 0 if left else 2)
         helm.set_margin_start(8 if left else 4)
         helm.set_margin_end(0 if left else 4)
+        # The address entry goes before the tabs, after the buttons when they are on the left.
+        box.reorder_child(self.top_address, 1 if left else 0)
 
     def rebuild(self):
         """Throw away every row. The next sync makes them again (a row reads its size once)."""
