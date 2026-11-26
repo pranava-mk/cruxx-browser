@@ -10,7 +10,7 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("WebKit2", "4.1")
 from gi.repository import Gdk, Gio, GLib, WebKit2  # noqa: E402
 
-from . import cleanlink, pins, popups, privacy, security, sidefold, store  # noqa: E402
+from . import cleanlink, markdown, pins, popups, privacy, security, sidefold, sitestyles, store  # noqa: E402
 
 log = logging.getLogger(__name__)
 WORLD = "cruxx"
@@ -74,6 +74,15 @@ class Tab:
         self._top_click = None
         # How far the page is scrolled, 0 to 1 (setting "Show how far you have read").
         self.read_fraction = 0.0
+        # True while the player (player.py) holds this tab paused. Upstream: Tab.swift:674.
+        self.stilled = False
+        # A pin shown as a row, not a square (setting "pins_list"). Upstream: Pins.swift:23.
+        self.listed = False
+        # The page address while the site's own markdown is asked for, else None.
+        # Upstream: Tab.swift:503 (seekingTwin).
+        self.seeking_twin = None
+        # The host whose style the document-start script holds. None: this tab's host.
+        self._style_host = None
         # The little window (or the pending pop-up) that holds the WebView. See little.py.
         self.holder = None
         # The space whose web context a tab with a holder uses (a Space, or None).
@@ -169,6 +178,9 @@ class Tab:
         manager.connect("script-message-received::cruxxClick", self._on_click_message)
         manager.register_script_message_handler_in_world("cruxxRead", WORLD)
         manager.connect("script-message-received::cruxxRead", self._on_read_message)
+        # The twin handler: the isolated world only, like the others. See toggle_reader.
+        manager.register_script_message_handler_in_world("cruxxTwin", WORLD)
+        manager.connect("script-message-received::cruxxTwin", self._on_twin_message)
         settings = WebKit2.Settings()
         security.apply_settings(settings, win.opts.dev, log)
         security.set_media_click(settings, win.store.settings["media_click"])
@@ -189,7 +201,7 @@ class Tab:
                 ("notify::title", self._on_meta),
                 ("notify::uri", self._on_meta),
                 ("notify::favicon", self._on_favicon),
-                ("notify::is-playing-audio", self._on_meta),
+                ("notify::is-playing-audio", self._on_audio),
                 ("notify::estimated-progress", lambda *_: self.win.load_progress(self)),
                 ("load-changed", self._on_load_changed),
                 ("load-failed", self._on_load_failed),
@@ -255,7 +267,34 @@ class Tab:
 
         self.win.shield.when_ready(start)
 
+    def style_css(self):
+        """Return the CSS to wear at the next page, or None. Upstream: Tab.swift:1381."""
+        host = self._style_host if self._style_host is not None else self.host
+        return self.win.style_css(host)
+
+    def arm_style(self, host):
+        """A navigation to HOST starts: put its style in the document-start script.
+
+        Upstream: Browser.swift:863 (arm). Only if the style differs, so that
+        most navigations change nothing.
+        """
+        before = self.style_css()
+        self._style_host = host
+        if self.view is not None and self.style_css() != before:
+            self.update_hidden_script()
+
+    def push_style(self):
+        """Match this tab to the written styles now: next pages and the page up now.
+
+        Upstream: Browser.swift:858-866 (restyle).
+        """
+        if self.view is None:
+            return
+        self.update_hidden_script()
+        self.run_in_world(sitestyles.live(self.win.style_css(self.host)))
+
     def tune_shield(self, host):
+        self.arm_style(host)
         win = self.win
         paused = win.store.shield_paused(host) or (
             self.private and store.registrable_host(host) in win.private_paused)
@@ -288,6 +327,12 @@ class Tab:
                 js_call(read_resource("autoscroll.js"), None),
                 WebKit2.UserContentInjectedFrames.TOP_FRAME,
                 WebKit2.UserScriptInjectionTime.END, WORLD, None, None))
+        css = self.style_css()
+        if css:
+            # Upstream: Tab.swift:1380-1382. Top frame only, in the isolated world.
+            self.manager.add_script(WebKit2.UserScript.new_for_world(
+                sitestyles.script(css), WebKit2.UserContentInjectedFrames.TOP_FRAME,
+                WebKit2.UserScriptInjectionTime.START, WORLD, None, None))
         if self.private or self.win.store.settings["privacy_gpc"]:
             # The page world: a site reads navigator.globalPrivacyControl there.
             self.manager.add_script(WebKit2.UserScript.new(
@@ -357,6 +402,38 @@ class Tab:
             return
         self.set_read_fraction(fraction)
 
+    def seek_twin(self):
+        """Ask the page for the site's own markdown. Upstream: Tab.swift:524-531."""
+        if self.view is None or self.seeking_twin is not None:
+            return
+        self.seeking_twin = self.url
+        self.run_in_world(js_call(read_resource("reader-twin.js"), None))
+
+    def _on_twin_message(self, _manager, result):
+        """The answer of the page script. Check it, draw the twin or fall back to the guess.
+
+        Upstream: Tab.swift:529-560. Gone elsewhere while the twin was on its way:
+        it belongs to a page that is not there any more.
+        """
+        page, self.seeking_twin = self.seeking_twin, None
+        if page is None or page != self.url:
+            return
+        value = result.get_js_value() if hasattr(result, "get_js_value") else result
+        found = None
+        if value is not None and value.is_object():
+            found = {}
+            for name in ("url", "text", "title", "from"):
+                item = value.object_get_property(name)
+                if item is not None and item.is_string():
+                    found[name] = item.to_string()
+        twin = markdown.clean_twin(found, page)
+        if twin is not None:
+            title, html = markdown.page(twin[1], twin[0])
+            if html:
+                self.win.show_twin(self, html, title or twin[2], markdown.source_label(twin[3]))
+                return
+        self.win.guess_reader(self)
+
     def set_read_fraction(self, fraction):
         """Keep FRACTION (0 to 1) and show it on the row if this tab is in front."""
         if fraction != self.read_fraction:
@@ -375,6 +452,37 @@ class Tab:
             self.view.run_javascript_in_world(source, WORLD, None, None, None)
 
     # signal handlers
+    def _on_audio(self, *_args):
+        """The sound started or stopped. Upstream: Tab.swift:2266 (heard)."""
+        noisy = self.playing
+        if noisy:
+            # Playing again, from the player or from the page: nothing is held.
+            self.stilled = False
+        self.win.heard(self, noisy)
+        self.win.tab_changed(self)
+
+    def still(self):
+        """The player's pause. Upstream: Tab.swift:2300. Top frame only; WebKitGTK
+        has no call to suspend the media that a script cannot reach."""
+        if not self.playing or self.view is None:
+            return
+        self.stilled = True
+        self.run_in_world(js_call(read_resource("player-still.js"), None))
+        self.win.tab_changed(self)
+
+    def play_again(self):
+        """The player's play. Upstream: Tab.swift:2318."""
+        if not self.stilled or self.view is None:
+            return
+        self.run_in_world(js_call(read_resource("player-again.js"), None))
+        self.stilled = False
+        self.win.tab_changed(self)
+
+    def hand_pause(self):
+        """Give the pause to the page. Upstream: Tab.swift:2335. Nothing was
+        suspended here, so only the flag goes."""
+        self.stilled = False
+
     def _on_meta(self, *_args):
         self.win.tab_changed(self)
 
@@ -395,6 +503,12 @@ class Tab:
         if event == WebKit2.LoadEvent.COMMITTED:
             self._https_try = None
             self.win.apply_zoom(self)
+            # The page may have come by a redirect: wear the style of the host that
+            # loaded. It is a no-op when the armed style was the right one.
+            self._style_host = None
+            if self.win.style_css(self.host) != self.win.style_css(
+                    store.host_of(self.stored_url)):
+                self.push_style()
         self.win.load_changed(self, event)
         if event == WebKit2.LoadEvent.FINISHED:
             self.win.passwords.page_finished(self)

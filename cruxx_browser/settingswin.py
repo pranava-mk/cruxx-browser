@@ -13,7 +13,7 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
-from . import (__version__, defaults, importer, keymap, linkroutes, omnibox, popups, privacy,  # noqa: E402
+from . import (__version__, defaults, floatvideo, importer, keymap, linkroutes, omnibox, popups, privacy,  # noqa: E402
                settingsindex as index, shortcuts, sidefold, sitesearch, sleep, store, wall, webmail)
 from .forms import button, choice, confirm, label, switch  # noqa: E402
 
@@ -727,6 +727,42 @@ class SettingsWindow(Gtk.Window):
     def _c_helm_shown(self):
         return self._ticks((("helm_back_hidden", "Back"), ("helm_forward_hidden", "Forward"),
                             ("helm_reload_hidden", "Reload")))
+
+    def _c_sites_styles(self):
+        """The switch, and the sites that have a style, each to take off for good."""
+        box = Gtk.Box(spacing=10)
+        hosts = sorted(self.win.store.styles)
+        if hosts:
+            menu = Gtk.MenuButton(label="1 site" if len(hosts) == 1 else "%d sites" % len(hosts))
+            pop = Gtk.Popover()
+            inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            inner.set_border_width(8)
+            for host in hosts:
+                inner.pack_start(button("Remove style of " + host,
+                                        lambda h=host: self._remove_style(h)), False, False, 0)
+            inner.show_all()
+            pop.add(inner)
+            menu.set_popover(pop)
+            box.pack_start(menu, False, False, 0)
+        box.pack_start(switch(self._opt("sites_styles"),
+                              lambda on: self._set("sites_styles", on)), False, False, 0)
+        return box
+
+    def _remove_style(self, host):
+        self.win.set_site_style(host, "")
+        self._changed()
+
+    def _c_float_own(self):
+        items = [("never", "Never"), ("tabs", "Switching tabs"), ("tabsOrApps", "Tabs or apps")]
+
+        def pick(value):
+            values = floatvideo.own_values(value)
+            if values is not None:
+                self._set("float_leave", values[0])
+                self._set("float_away", values[1])
+
+        return choice(items, floatvideo.own_of(self._opt("float_leave"), self._opt("float_away")),
+                      pick)
 
     def _c_foot_shown(self):
         # The browser has no bookmarks button under the column: only the space button.

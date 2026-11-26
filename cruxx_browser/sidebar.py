@@ -425,6 +425,142 @@ class PinTile(Gtk.EventBox):
         self.set_tooltip_text(tab.title + (" (floating)" if tab.floating else ""))
 
 
+class PlayerRow(Gtk.EventBox):
+    """What plays in another tab: its mark, title, a pause or play, and a cross.
+
+    Upstream: Player.swift:114-164 (PlayerRow). A card's hairline, 9 px radius,
+    the height of a tab row. A click on the row goes to the tab.
+    """
+
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self.tab = None
+        self._shown = None
+        self.set_visible_window(True)
+        self.set_size_request(-1, ROW_HEIGHT)
+        self.get_style_context().add_class("cruxx-player")
+        self.set_tooltip_text("Go to the tab")
+        self.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+        self.connect("button-press-event", self._on_press)
+        track_hover(self, lambda _on: self._sync_cross())
+        box = Gtk.Box(spacing=8)
+        box.set_margin_start(10)
+        box.set_margin_end(7)
+        self.mark = Mark(15)
+        self.label = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
+        self.label.get_style_context().add_class("cruxx-title")
+        self.cross = self._button("close", "Put away", lambda: self.tab.hand_pause())
+        self.toggle = self._button("pause", "Pause", self._toggle)
+        box.pack_start(self.mark, False, False, 0)
+        box.pack_start(self.label, True, True, 0)
+        box.pack_end(self.toggle, False, False, 0)
+        box.pack_end(self.cross, False, False, 0)
+        self.add(box)
+        box.show_all()
+        self.cross.set_no_show_all(True)
+        self.cross.hide()
+
+    def _button(self, kind, tip, act):
+        eb = Gtk.EventBox()
+        eb.set_visible_window(False)
+        eb.set_size_request(15, 15)
+        eb.set_valign(Gtk.Align.CENTER)
+        eb.add(Glyph(kind, 15, 7 if kind == "close" else 8, 1.3))
+        eb.set_tooltip_text(tip)
+        eb.get_style_context().add_class("cruxx-playbtn")
+        eb.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+
+        def pressed(_w, event):
+            if event.button == 1 and self.tab is not None:
+                act()
+                self.win.sync_player()
+            return event.button != 8 and event.button != 9
+
+        eb.connect("button-press-event", pressed)
+        return eb
+
+    def _toggle(self):
+        if self.tab.stilled:
+            self.tab.play_again()
+        else:
+            self.tab.still()
+
+    def _sync_cross(self):
+        hover = "hover" in [c for c in self.get_style_context().list_classes()]
+        self.cross.set_visible(bool(self.tab and self.tab.stilled and hover))
+
+    def _on_press(self, _w, event):
+        if event.button == 1 and self.tab is not None:
+            self.win.select_tab(self.tab)
+        return event.button == 1
+
+    def sync(self, tab):
+        """Show TAB, or hide the row if TAB is None."""
+        self.tab = tab
+        self.set_visible(tab is not None)
+        if tab is None:
+            self._shown = None
+            return
+        settings = self.win.store.settings
+        state = (tab.title, tab.favicon, tab.url, tab.stilled, settings["glyph"])
+        if state == self._shown:
+            return
+        self._shown = state
+        self.label.set_text(tab.title)
+        self.mark.set_content(tab.favicon if settings["glyph"] == "icon" else None,
+                              letter_for(tab.url, tab.title))
+        self.toggle.get_child().set_kind("play" if tab.stilled else "pause")
+        self.toggle.set_tooltip_text("Play" if tab.stilled else "Pause")
+        self._sync_cross()
+
+
+class KeepLine(Gtk.EventBox):
+    """The line between what is kept and the tabs that come and go, with Clear at its end.
+
+    Upstream: Side.swift:2656-2699 (KeepLine). 18 px high. Clear shows under the
+    pointer and closes the loose tabs under the line. Pins stay.
+    """
+
+    HEIGHT = 18
+
+    def __init__(self, win):
+        super().__init__()
+        self.set_visible_window(False)
+        self.set_size_request(-1, self.HEIGHT)
+        box = Gtk.Box(spacing=6)
+        box.set_margin_start(10)
+        box.set_margin_end(10)
+        line = Gtk.Box()
+        line.get_style_context().add_class("cruxx-divider")
+        line.set_size_request(-1, 1)
+        line.set_valign(Gtk.Align.CENTER)
+        self.clear = Gtk.Button(label="Clear")
+        self.clear.set_relief(Gtk.ReliefStyle.NONE)
+        self.clear.get_style_context().add_class("cruxx-keep")
+        self.clear.set_tooltip_text("Close the tabs under the line. Pins stay. "
+                                    "Ctrl+Shift+T brings them back.")
+        self.clear.set_no_show_all(True)
+        self.clear.connect("clicked", lambda *_: win.clear_loose_tabs())
+        box.pack_start(line, True, True, 0)
+        box.pack_end(self.clear, False, False, 0)
+        self.add(box)
+        box.show_all()
+        self.clear.hide()
+        self.clears = False
+        self.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK)
+        self.connect("enter-notify-event", lambda *_: self._hover(True))
+        self.connect("leave-notify-event", self._on_leave)
+
+    def _on_leave(self, _w, event):
+        if event.detail != Gdk.NotifyType.INFERIOR:
+            self._hover(False)
+        return False
+
+    def _hover(self, on):
+        self.clear.set_visible(bool(on and self.clears))
+
+
 class NewRow(Gtk.EventBox):
     """The faded "New tab" row at the end of the list."""
 
@@ -789,7 +925,14 @@ class TabStrip:
         column.set_margin_end(SIDE_PAD)
         column.set_margin_top(12)
         column.set_margin_bottom(8)
+        # Pins kept as rows, under the squares, and the line with Clear (setting "pins_list").
+        self.listed_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.listed_box.set_no_show_all(True)
+        self.keep_line = KeepLine(win)
+        self.keep_line.set_no_show_all(True)
         column.pack_start(self.pins_flow, False, False, 0)
+        column.pack_start(self.listed_box, False, False, 0)
+        column.pack_start(self.keep_line, False, False, 0)
         column.pack_start(self.rows_box, False, False, 0)
         self.left_scroll = Gtk.ScrolledWindow(vexpand=True)
         self.left_scroll.get_style_context().add_class("cruxx-scroll")
@@ -814,6 +957,13 @@ class TabStrip:
         self.side_address.set_margin_top(6)
         side.pack_start(self.side_address, False, False, 0)
         side.pack_start(self.left_pager, True, True, 0)
+        # What plays in another tab, above the foot. Upstream: Player.swift.
+        self.player_row = PlayerRow(win)
+        self.player_row.set_no_show_all(True)
+        self.player_row.set_margin_start(SIDE_PAD)
+        self.player_row.set_margin_end(SIDE_PAD)
+        self.player_row.set_margin_top(4)
+        side.pack_start(self.player_row, False, False, 0)
         side.pack_start(self.left_foot, False, False, 0)
         # The name of a space shows for a moment over the foot, after a switch.
         self.capsule = Gtk.Label()
@@ -1184,6 +1334,10 @@ class TabStrip:
         if raw is not None:
             self.win.set_option("sidebar_width", raw)
 
+    def sync_player(self, tab):
+        """Show the player row for TAB, or hide it if TAB is None."""
+        self.player_row.sync(tab)
+
     def sync_helm(self, can_back, can_forward, loading):
         """Match both rows of buttons to the settings and to the page in front."""
         settings = self.win.store.settings
@@ -1258,13 +1412,13 @@ class TabStrip:
         left = self.mode == "left"
         for tab in list(self.items):
             row = self.items[tab]
-            if tab not in tabs or row.pin_state != tab.pinned:
+            if tab not in tabs or row.pin_state != self._kind(tab, left):
                 del self.items[tab]
                 self._remove(row, animate and tab not in tabs)
-        pins, rest, fresh = [], [], []
+        pins, rest, fresh, listed = [], [], [], []
         for tab in tabs:
             if tab not in self.items:
-                if tab.pinned:
+                if tab.pinned and not self._kind(tab, left)[1]:
                     widget = (PinTile(self.win, tab, PIN_SIZE, PIN_SIZE) if left
                               else PinTile(self.win, tab, TOP_PIN_WIDTH, ROW_HEIGHT))
                     widget.holder = widget
@@ -1277,21 +1431,37 @@ class TabStrip:
                 if not left:
                     widget.set_valign(Gtk.Align.CENTER)
                     widget.set_margin_end(ROW_GAP)
-                elif not tab.pinned:
+                elif not tab.pinned or self._kind(tab, left)[1]:
                     widget.set_margin_bottom(ROW_GAP)
                     widget.set_icons(self.icons)
-                widget.pin_state = tab.pinned
+                widget.pin_state = self._kind(tab, left)
                 self.items[tab] = widget
-            (pins if tab.pinned else rest).append(self.items[tab])
+            if tab.pinned and self._kind(tab, left)[1]:
+                listed.append(self.items[tab])
+            else:
+                (pins if tab.pinned else rest).append(self.items[tab])
         if left:
             self._place_flow(pins)
+            self._place_box(self.listed_box, [w.holder for w in listed])
             self._place_box(self.rows_box, [w.holder for w in rest] + [self.side_new])
             self.pins_flow.set_visible(bool(pins))
+            self.listed_box.set_visible(bool(listed))
+            # The line shows with pins kept and tabs that come and go.
+            # Upstream: Side.swift:1086 (showsLine).
+            loose = [t for t in tabs if not t.pinned and t.url and t.url != "about:blank"]
+            self.keep_line.clears = bool(loose)
+            self.keep_line.set_visible(bool(self.win.store.settings["pins_list"]
+                                            and (pins or listed) and (listed or loose)))
         else:
             self._place_box(self.top_box, [w.holder for w in pins + rest] + [self.top_new])
         for slot in fresh:
             GLib.idle_add(self._open_slot, slot)
         self.update_all(active)
+
+    def _kind(self, tab, left):
+        """Return (pinned, shown as a row). A row only in the column, with the setting on."""
+        return (tab.pinned, bool(tab.pinned and tab.listed and left
+                                 and self.win.store.settings["pins_list"]))
 
     def _make_slot(self, row, left, closed):
         """Put ROW in a revealer. It starts shut if CLOSED is true."""

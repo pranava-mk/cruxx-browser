@@ -26,6 +26,14 @@ TALL = (b"<!doctype html><title>tall</title><body style='margin:0'>"
 INNER = b"<!doctype html><title>inner</title><a id=l href='/dest2.html?fbclid=zzz'>in</a>"
 
 
+# Settings pass H: a page with a Markdown twin, the twin, and a page to style.
+TWIN = (b"<!doctype html><title>twin</title><link rel=alternate type='text/markdown' "
+        b"href='/twin.md'><body><h1>Guess</h1><p>The guessed article.</p></body>")
+TWIN_MD = (b"# Twin title\n\nThe **twin** text with [a link](/x) and "
+           b"[bad](javascript:alert(1)).\n\n- one\n- two\n")
+STYLE = b"<!doctype html><title>style</title><body><h1 id=h>Styled</h1></body>"
+
+
 class _Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *_args):
         pass
@@ -38,6 +46,19 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        if self.path.startswith("/twin.md"):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/markdown; charset=utf-8")
+            self.send_header("Content-Length", str(len(TWIN_MD)))
+            self.end_headers()
+            self.wfile.write(TWIN_MD)
+            return
+        if self.path.startswith("/twin"):
+            self._send(TWIN)
+            return
+        if self.path.startswith("/style"):
+            self._send(STYLE)
+            return
         if self.path.startswith("/hdr"):
             # Tell the page which Sec-GPC header the request had.
             value = self.headers.get("Sec-GPC") or ""

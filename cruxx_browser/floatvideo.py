@@ -8,6 +8,7 @@ build the names and the hyprctl argument lists. No shell is ever used.
 import json
 import re
 import secrets
+import urllib.parse
 
 FLOAT_W = 480
 FLOAT_H = 270
@@ -89,3 +90,74 @@ def corner_position(monitors_json, width=FLOAT_W, height=FLOAT_H, margin=MARGIN)
         return None
     return (max(mx, mx + mw - right - width - margin),
             max(my, my + mh - bottom - height - margin))
+
+
+# Float the video on its own. Upstream: SettingsIndex.swift:939-995 (FloatOwn).
+OWN_CHOICES = ("never", "tabs", "tabsOrApps")
+
+
+def own_of(leave, away):
+    """Return the choice for the two settings. Away alone reads as the nearest one."""
+    return "tabsOrApps" if away else ("tabs" if leave else "never")
+
+
+def own_values(choice):
+    """Return (float_leave, float_away) for CHOICE, or None if it is not one."""
+    if choice not in OWN_CHOICES:
+        return None
+    return (choice != "never", choice == "tabsOrApps")
+
+
+# Sites whose video is the point of the site. On its own, only these float.
+# Upstream: Float.swift:989-1000 (Players.known): a host suffix and, for a few
+# shops that also stream, the path that separates the film from the product page.
+PLAYERS = (
+    ("youtube.com", None), ("youtu.be", None), ("netflix.com", None),
+    ("primevideo.com", None), ("amazon.com", "/gp/video"), ("amazon.fr", "/gp/video"),
+    ("amazon.co.uk", "/gp/video"), ("amazon.de", "/gp/video"),
+    ("disneyplus.com", None), ("tv.apple.com", None), ("twitch.tv", None),
+    ("vimeo.com", None), ("dailymotion.com", None), ("max.com", None), ("hbomax.com", None),
+    ("canalplus.com", None), ("mycanal.fr", None), ("arte.tv", None), ("france.tv", None),
+    ("tf1.fr", None), ("6play.fr", None), ("crunchyroll.com", None), ("plex.tv", None),
+    ("peacocktv.com", None), ("hulu.com", None), ("paramountplus.com", None),
+    ("molotov.tv", None), ("ocs.fr", None), ("mubi.com", None), ("criterionchannel.com", None),
+    ("ted.com", None), ("nebula.tv", None), ("curiositystream.com", None),
+)
+
+
+def knows_player(url, extra=()):
+    """Return True if URL is of a site that streams video. Upstream: Players.knows.
+
+    EXTRA holds more hosts (a test uses it for a local server).
+    """
+    try:
+        parts = urllib.parse.urlsplit(url or "")
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        return False
+    if not host:
+        return False
+    if host in extra:
+        return True
+    path = (parts.path or "").lower()
+    for name, needle in PLAYERS:
+        if host == name or host.endswith("." + name):
+            if needle is None or path.startswith(needle):
+                return True
+    return False
+
+
+# The minimize button. Upstream: Float.swift:895-950 (tuckAway, untuck): a
+# window wider than 230 tucks to 220 wide, with the same shape.
+TUCK_WIDE = 220
+TUCK_MIN_FROM = 230
+
+
+def tuck_size(width, height):
+    """Return the size of the tucked window, or None if it is too small to tuck."""
+    if (isinstance(width, bool) or isinstance(height, bool)
+            or not isinstance(width, int) or not isinstance(height, int)):
+        return None
+    if width <= TUCK_MIN_FROM or height <= 0:
+        return None
+    return (TUCK_WIDE, max(1, round(TUCK_WIDE * height / max(width, 1))))

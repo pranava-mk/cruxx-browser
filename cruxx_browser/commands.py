@@ -48,6 +48,7 @@ ACTIONS = (
     ("Open passwords", "open_passwords", ("password manager", "saved passwords"), False),
     ("Toggle sidebar", "toggle_strip", ("sidebar", "tab strip"), False),
     ("Hidden items", "open_hidden_list", ("hidden elements", "hidden"), True),
+    ("Edit site style", "edit_site_style", ("css", "stylesheet", "boost", "custom style"), True),
     ("Site information", "open_site_card", ("site info", "site card"), True),
     ("Bookmark this page", "bookmark", ("bookmark", "add bookmark"), True),
     ("Copy link", "copy_url", ("copy url", "copy address"), True),

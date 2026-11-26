@@ -101,6 +101,9 @@ class SiteCard(_Pop):
         count = len(win.store.hidden.get(store.registrable_host(tab.host), []))
         body.pack_start(row("Hidden elements: %d" % count, button(
             "Show hidden list", self._show_hidden)), False, False, 4)
+        if win.store.settings["sites_styles"] and not tab.private:
+            body.pack_start(row("Style", button("Edit style", self._edit_style),
+                                "Your own CSS for this site."), False, False, 4)
         clear = button("Clear cookies for this site", self._clear_cookies)
         clear.set_sensitive(not tab.private)
         body.pack_start(row("Cookies and site data", clear,
@@ -163,6 +166,10 @@ class SiteCard(_Pop):
             except OSError:
                 pass
         self.rebuild()
+
+    def _edit_style(self):
+        self.popdown()
+        self.win.edit_site_style(self.tab)
 
     def _show_hidden(self):
         win, tab = self.win, self.tab

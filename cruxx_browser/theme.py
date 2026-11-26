@@ -237,6 +237,15 @@ paned.cruxx-split > separator {{ background-color: {hairline}; min-width: 5px; m
 .cruxx-spacebtn {{ color: {muted_ink}; }}
 .cruxx-spacebtn.live {{ background-color: {wash}; color: {foreground}; }}
 .cruxx-spacedot label, .cruxx-spacebtn label {{ font-size: 12px; font-weight: 500; }}
+.cruxx-player {{ border-radius: 9px; border: 1px solid {hairline};
+  background-color: transparent; transition: background-color {quick}; }}
+.cruxx-player.hover {{ background-color: {hover}; }}
+.cruxx-player label {{ font-size: 12.5px; color: {muted_ink}; }}
+.cruxx-player.hover label {{ color: alpha({foreground}, 0.7); }}
+.cruxx-tile {{ border-radius: 14px; border: 1px solid {hairline}; background-color: transparent;
+  padding: 0 10px; font-size: 12px; color: {muted_ink}; box-shadow: none; }}
+.cruxx-tile:hover {{ background-color: {hover}; }}
+.cruxx-keep {{ font-size: 11px; padding: 0 2px; min-height: 0; min-width: 0; color: {muted_ink}; }}
 .cruxx-capsule {{ background-color: {background}; border: 1px solid {hairline};
   border-radius: 999px; padding: 5px 9px; font-size: 11.5px; font-weight: 500;
   color: {foreground}; box-shadow: 0 3px 10px alpha(black, 0.10); }}

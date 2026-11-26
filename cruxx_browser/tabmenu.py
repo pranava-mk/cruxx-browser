@@ -28,6 +28,8 @@ def items(state):
         out.append(("rehome", "Replace Pinned Page with Current URL",
                     state["can_rehome"]))
         out.append(("unpin", "Unpin", True))
+        if state.get("pin_rows"):
+            out.append(("listed", "Show as Square" if state["listed"] else "Show as Row", True))
     else:
         out.append(("pin", "Pin", state["pinnable"] and not state["private"]))
     if state["can_move"]:

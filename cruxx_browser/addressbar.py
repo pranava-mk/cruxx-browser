@@ -13,7 +13,7 @@ gi.require_version("Gdk", "3.0")
 gi.require_version("Pango", "1.0")
 from gi.repository import Gdk, Gtk, Pango  # noqa: E402
 
-from . import commands, motion, omnibox, sitesearch, store, suggestfetch  # noqa: E402
+from . import commands, motion, newtab, omnibox, sitesearch, store, suggestfetch  # noqa: E402
 from .widgets import Glyph, Mark, letter_for, track_hover  # noqa: E402
 
 FIELD_WIDTH = 560
@@ -187,7 +187,9 @@ class Prompt:
         name = Gdk.keyval_name(event.keyval)
         if name in ("Down", "KP_Down", "Up", "KP_Up") and self.rows:
             step = 1 if "Down" in name else -1
-            self.picked = (self.picked + step) % len(self.rows)
+            # Nothing is chosen (-1) until an arrow key chooses it.
+            self.picked = (len(self.rows) - 1 if self.picked < 0 and step < 0
+                           else (self.picked + step) % len(self.rows))
             self._paint()
             return True
         if name == "Tab" and self.rows:
@@ -195,7 +197,7 @@ class Prompt:
         return False
 
     def activate_picked(self):
-        if self.rows:
+        if self.rows and self.picked >= 0:
             self.take(self.rows[min(self.picked, len(self.rows) - 1)].offer)
 
     def refuse(self):
@@ -209,10 +211,20 @@ class AddressPrompt(Prompt):
         super().__init__(win)
         # Suggestions from the engine: off unless the setting is on (see suggest.py).
         self.fetcher = suggestfetch.Fetcher(self._suggested)
+        # The grid of the Home bookmarks, under the field of a blank tab.
+        self.grid = Gtk.Grid(row_spacing=newtab.TILE_GAP, column_spacing=newtab.TILE_GAP)
+        self.grid.set_no_show_all(True)
+        self.card.pack_start(self.grid, False, False, 0)
 
     def _refill(self):
         super()._refill()
         text = self.entry.get_text()
+        blank = self._blank_tab()
+        if not text.strip() and blank and self.rows and self.win.store.settings["newtab_recent"]:
+            # Nothing is chosen until an arrow key chooses it: Enter on an empty field opens nothing.
+            self.picked = -1
+            self._paint()
+        self._sync_grid(not text.strip() and blank)
         if self._open and text.strip():
             tab = self.win.active
             self.fetcher.ask(self.win.store.settings, text, bool(tab and tab.private))
@@ -222,6 +234,35 @@ class AddressPrompt(Prompt):
     def close(self):
         self.fetcher.cancel()
         super().close()
+        self._sync_grid(False)
+
+    def _blank_tab(self):
+        tab = self.win.active
+        return tab is not None and self.win._is_blank(tab)
+
+    def _sync_grid(self, on):
+        """Show the Home bookmarks as tiles, or take them away. Upstream: HomeGrid.swift."""
+        sites = (newtab.home_sites(self.win.store.bookmarks)
+                 if on and self._open and self.win.store.settings["home_grid"] else [])
+        state = tuple((s["url"], s["label"]) for s in sites)
+        if state != getattr(self, "_grid_state", None):
+            self._grid_state = state
+            for child in self.grid.get_children():
+                child.destroy()
+            for index, site in enumerate(sites):
+                tile = Gtk.Button()
+                tile.set_relief(Gtk.ReliefStyle.NONE)
+                tile.get_style_context().add_class("cruxx-tile")
+                text = Gtk.Label(label=site["label"], ellipsize=Pango.EllipsizeMode.END)
+                text.set_max_width_chars(14)
+                tile.add(text)
+                tile.set_size_request(-1, newtab.TILE_HEIGHT)
+                tile.set_hexpand(True)
+                tile.connect("clicked", lambda _b, url=site["url"]: self.take(
+                    {"kind": "go", "url": url, "title": "", "label": url}))
+                self.grid.attach(tile, index % newtab.HOME_COLUMNS, index // newtab.HOME_COLUMNS, 1, 1)
+            self.grid.show_all()
+        self.grid.set_visible(bool(sites))
 
     def _suggested(self, asked, words):
         """Add the engine rows under the others. Ignore a late reply for other text."""
@@ -244,6 +285,19 @@ class AddressPrompt(Prompt):
 
     def offers(self, text):
         win = self.win
+        if not text.strip():
+            # Before you type: the last places, on a blank tab, if the setting is on.
+            # Upstream: Browser.swift:8066.
+            tab = win.active
+            rows = []
+            if win.store.settings["newtab_recent"] and self._blank_tab():
+                rows = newtab.recent_places(win.store.history,
+                                            [t.url for t in win.all_tabs() if t.url],
+                                            bool(tab and tab.private))
+            for row in rows:
+                row["letter"] = letter_for(row["url"], row["title"])
+                row["icon"] = win.icon_for(row["url"])
+            return rows
         engine, custom = omnibox.engine_of(win.store.settings)
         rows = omnibox.suggestions(text, win.store.history, win.store.bookmarks,
                                    engine, MAX_ROWS, custom)

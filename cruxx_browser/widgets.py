@@ -59,7 +59,7 @@ class Glyph(Gtk.DrawingArea):
 
     KIND is close, plus, sliders, up, down, bookmark, search, command (a
     prompt mark), speaker or speaker-muted (a speaker with a cross), back,
-    forward, reload or fold (a window with a column at its left).
+    forward, reload, pause, play, minus or fold (a window with a column at its left).
     """
 
     def __init__(self, kind, size, extent, width=1.4):
@@ -122,6 +122,10 @@ class Glyph(Gtk.DrawingArea):
                 cr.move_to(cx, cy - e)
                 cr.line_to(cx, cy + e)
             cr.stroke()
+        elif kind == "minus":
+            cr.move_to(cx - e, cy)
+            cr.line_to(cx + e, cy)
+            cr.stroke()
         elif kind in ("up", "down"):
             d = -1 if kind == "up" else 1
             cr.move_to(cx - e, cy - d * e / 2)
@@ -178,6 +182,17 @@ class Glyph(Gtk.DrawingArea):
             cr.line_to(tip_x, tip_y)
             cr.line_to(tip_x + e * 0.1, tip_y - e * 0.75)
             cr.stroke()
+        elif kind in ("pause", "play"):
+            # The player buttons are filled, like the upstream symbols.
+            if kind == "pause":
+                for x in (cx - e * 0.55, cx + e * 0.15):
+                    cr.rectangle(x, cy - e * 0.8, e * 0.4, e * 1.6)
+            else:
+                cr.move_to(cx - e * 0.5, cy - e * 0.85)
+                cr.line_to(cx + e * 0.75, cy)
+                cr.line_to(cx - e * 0.5, cy + e * 0.85)
+                cr.close_path()
+            cr.fill()
         elif kind == "fold":
             rounded_path(cr, cx - e, cy - e * 0.8, 2 * e, 1.6 * e, 2.5)
             cr.stroke()

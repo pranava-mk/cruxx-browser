@@ -12,7 +12,7 @@ gi.require_version("WebKit2", "4.1")
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango, WebKit2  # noqa: E402
 
 from . import (cleanlink, floatvideo, glass, keymap, linkroutes, little, memory, motion, omnibox,  # noqa: E402
-               pins, popups, power, privacy, reorder, security, shortcuts, sidefold, sleep, spaces, store, tabmenu,
+               pins, player, popups, power, privacy, reorder, security, shortcuts, sidefold, sitestyles, sleep, spaces, store, tabmenu,
                tabplace, theme, webmail)
 from .bookmarkbar import BookmarkBar  # noqa: E402
 from .downloadbutton import DownloadsButton  # noqa: E402
@@ -293,6 +293,8 @@ class Window(Gtk.ApplicationWindow):
         self.shield = app.shield
         # The tabs live in the spaces. See the properties "tabs" and "active".
         self.spaces = [spaces.Space()]
+        self.sounding = player.Sounding()
+        self.style_editor = None
         self.space_index = 0
         self.closed = []
         self.downloads = []
@@ -326,6 +328,9 @@ class Window(Gtk.ApplicationWindow):
         self.peek = None
         self.peek_source = None
         self.floats = {}
+        self.player_hosts = set()
+        self._lifted_away = None
+        self._away_pending = False
         self.littles = []
         # The blank tab that --launcher opened. Its address may open in a little window.
         self.launcher_blank = None
@@ -363,6 +368,7 @@ class Window(Gtk.ApplicationWindow):
         self.connect("key-release-event", self._on_key_release)
         self.connect("focus-out-event", lambda *_: self.show_key_numbers(False) or self.tab_switcher.finish() or False)
         self.connect("window-state-event", self._on_state)
+        self.connect("notify::is-active", self._on_active_changed)
         self.passwords = passwords_mod.Passwords(self)
         GLib.timeout_add_seconds(sleep.CHECK_SECONDS, self._sleep_timer)
 
@@ -708,6 +714,17 @@ class Window(Gtk.ApplicationWindow):
             for tab in self.all_tabs():
                 tab.push_reading()
             self.strip.update_all(self.active)
+        elif key == "float_minimize":
+            self._sync_float_buttons()
+        elif key == "pins_list":
+            self.strip.rebuild()
+            self.refresh()
+        elif key == "sites_styles":
+            if not value and self.style_editor is not None:
+                self.style_editor.close()
+            self.restyle()
+        elif key == "sidebar_player":
+            self.sync_player()
         elif key == "downloads_button":
             self.dl_button.sync()
         elif key in ("bookmarks_bar", "bookmarks_side", "bookmarks_icons_only"):
@@ -831,6 +848,41 @@ class Window(Gtk.ApplicationWindow):
         if tab is None or not tab.url:
             return
         SiteCard(self, tab, self._popover_anchor(tab)).popup()
+
+    # your own style for a site (sitestyles.py). Upstream: Browser.swift:841-866.
+    def style_css(self, host):
+        """Return the CSS that a page of HOST wears, or None."""
+        return sitestyles.css_on(self.store.styles, store.registrable_host(host),
+                                 self.store.settings["sites_styles"])
+
+    def edit_site_style(self, tab=None):
+        """Open the editor for the site in front. Not for a private tab."""
+        from .styleeditor import StyleEditor
+        if self.style_editor is not None:
+            self.style_editor.close()
+            return
+        tab = tab or self.active
+        if (tab is None or not tab.host or tab.private or tab.peek
+                or not self.store.settings["sites_styles"]):
+            return
+        self.style_editor = StyleEditor(self, store.registrable_host(tab.host))
+
+    def set_site_style(self, host, css):
+        """Keep CSS for HOST and pass it to every open page of the site."""
+        try:
+            if not self.store.set_style(host, css):
+                return False
+        except OSError as exc:
+            log.warning("style not saved: %s", exc)
+            return False
+        self.restyle(host)
+        return True
+
+    def restyle(self, host=None):
+        """Put the styles on the open pages of HOST, or of every site if HOST is None."""
+        for tab in self.all_tabs():
+            if host is None or store.registrable_host(tab.host) == host:
+                tab.push_style()
 
     def open_hidden_list(self, tab=None):
         from .sitecard import HiddenList
@@ -1152,6 +1204,8 @@ class Window(Gtk.ApplicationWindow):
             # Close the https try first. A dying view must not start a fallback load.
             tab._https_try = None
             tab.view = None
+            tab.stilled = False
+            self.sounding.forget(tab)
             parent = view.get_parent()
             if parent is not None:
                 parent.remove(view)
@@ -1825,10 +1879,24 @@ class Window(Gtk.ApplicationWindow):
         if tab.floating:
             self.unfloat(tab)
             return
+        self._float_try(tab, quietly=False)
+
+    def _float_try(self, tab, quietly):
+        """Float the video of TAB. Say so if there is none, unless QUIETLY.
+
+        QUIETLY is the way of the settings "Float the video on its own".
+        Upstream: Browser.swift:7603 (lift): on its own, only a site that
+        streams video, and only with sound playing there.
+        """
         view = tab.view
-        if view is None or not tab.url or self.split_of(tab) is not None:
-            self.toast("No video on this page")
-            return
+        if view is None or not tab.url or self.split_of(tab) is not None or tab.floating:
+            if not quietly:
+                self.toast("No video on this page")
+            return False
+        if quietly and (self.floats or tab.private
+                        or not floatvideo.knows_player(tab.url, self.player_hosts)
+                        or not tab.playing):
+            return False
 
         def found(_view, result, _data=None):
             try:
@@ -1837,14 +1905,51 @@ class Window(Gtk.ApplicationWindow):
             except GLib.Error as exc:
                 log.debug("video search failed: %s", exc.message)
                 ok = False
-            if tab.view is not view or tab.floating:
+            if tab.view is not view or tab.floating or (quietly and self.floats):
                 return
             if ok:
                 self._start_float(tab)
-            else:
+                if quietly and self._away_pending:
+                    self._lifted_away = tab
+            elif not quietly:
                 self.toast("No video on this page")
+            self._away_pending = False
 
         view.run_javascript_in_world(read_resource("float-find.js"), "cruxx", None, found, None)
+        return True
+
+    def float_leaving(self, tab):
+        """Stepping away from TAB: its video comes out. Upstream: Browser.swift:7417 (leaving)."""
+        if (tab is not None and self.store.settings["float_leave"]
+                and tab in self.all_tabs() and tab.view is not None):
+            self._float_try(tab, quietly=True)
+
+    def _on_active_changed(self, _win, _pspec):
+        """Another app in front: the video comes along. Upstream: Browser.swift:7466 (appLeft)."""
+        if self.is_active():
+            self.app_back()
+            return
+        if not self.store.settings["float_away"]:
+            return
+
+        def check():
+            # A float window, a little window or Settings in front is not another app.
+            if not any(w.is_active() for w in Gtk.Window.list_toplevels()):
+                self._away_pending = True
+                if self.active is not None and not self._float_try(self.active, quietly=True):
+                    self._away_pending = False
+            return False
+
+        GLib.idle_add(check)
+
+    def app_back(self):
+        """Back, and still on the tab it came from: into the tab again.
+
+        Upstream: Browser.swift:7506 (appBack).
+        """
+        tab, self._lifted_away = self._lifted_away, None
+        if tab is not None and tab.floating and tab is self.active:
+            self.unfloat(tab)
 
     def _start_float(self, tab):
         view = tab.view
@@ -1858,7 +1963,27 @@ class Window(Gtk.ApplicationWindow):
         parent = view.get_parent()
         if parent is not None:
             parent.remove(view)
-        win.add(view)
+        # The button that tucks the window sits over the corner of the video.
+        # New code: upstream draws it in AppKit (Float.swift:395-410).
+        overlay = Gtk.Overlay()
+        overlay.add(view)
+        tuck = Gtk.Button()
+        tuck.set_relief(Gtk.ReliefStyle.NONE)
+        tuck.add(Glyph("minus", 22, 9, 1.4))
+        tuck.get_style_context().add_class("cruxx-door")
+        tuck.set_halign(Gtk.Align.END)
+        tuck.set_valign(Gtk.Align.START)
+        tuck.set_margin_top(6)
+        tuck.set_margin_end(6)
+        tuck.set_no_show_all(True)
+        tuck.connect("clicked", lambda *_: self.tuck_float(tab))
+        overlay.add_overlay(tuck)
+        win.overlay = overlay
+        win.tuck = tuck
+        win.tucked = False
+        win.add(overlay)
+        overlay.show()
+        tuck.set_visible(bool(self.store.settings["float_minimize"]))
         tab.floating = True
         self.floats[tab] = win
         view.show()
@@ -1868,6 +1993,35 @@ class Window(Gtk.ApplicationWindow):
             self._show(tab)
         self.refresh()
         self._float_on_desktop(token)
+
+    def tuck_float(self, tab):
+        """Tuck the floating video small, or bring it back. Upstream: Float.swift:943-952."""
+        win = self.floats.get(tab)
+        if win is None:
+            return False
+        if win.tucked:
+            size = (floatvideo.FLOAT_W, floatvideo.FLOAT_H)
+            win.tuck.get_child().set_kind("minus")
+        else:
+            size = floatvideo.tuck_size(*win.get_size())
+            if size is None:
+                return False
+            win.tuck.get_child().set_kind("plus")
+        win.tucked = not win.tucked
+        win.resize(*size)
+        if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") and GLib.find_program_in_path("hyprctl"):
+            self._spawn(["hyprctl", "monitors", "-j"], lambda ok, out: self._hypr_chain(
+                floatvideo.steps(win.token, *((floatvideo.corner_position(out, *size) or (None, None))
+                                              if ok else (None, None)), *size)))
+        return True
+
+    def _sync_float_buttons(self):
+        """Show or hide the minimize button of the floating video now. Upstream: Float.swift:69."""
+        on = bool(self.store.settings["float_minimize"])
+        for tab, win in list(self.floats.items()):
+            win.tuck.set_visible(on)
+            if not on and win.tucked:
+                self.tuck_float(tab)
 
     def _on_float_key(self, _win, event, tab):
         state = event.state & Gtk.accelerator_get_default_mod_mask()
@@ -1887,8 +2041,8 @@ class Window(Gtk.ApplicationWindow):
         view = tab.view
         if view is not None:
             tab.run_in_world(read_resource("float-off.js"))
-            if view.get_parent() is win:
-                win.remove(view)
+            if view.get_parent() is win.overlay:
+                win.overlay.remove(view)
         win.destroy()
         return True
 
@@ -2205,6 +2359,7 @@ class Window(Gtk.ApplicationWindow):
                                  settings["space_buttons"] and not self.strip.icons)
         self.strip.spacebar.set_visible(self.spaces_on and not settings["foot_profile_hidden"])
         self.sync_helm()
+        self.sync_player()
         if not self.swipe.busy:
             self.strip.set_wash(self.space.colour)
         self._set_title()
@@ -2565,6 +2720,10 @@ class Window(Gtk.ApplicationWindow):
     def select_tab(self, tab):
         if tab not in self.shown_tabs():
             return
+        # Paused from the player and gone to: the pause is the page's now.
+        # Upstream: Browser.swift:5208.
+        if tab.stilled:
+            tab.hand_pause()
         self.close_find()
         self._peek_for_tab(tab)
         self.hide_prompts(refocus=False)
@@ -2576,7 +2735,9 @@ class Window(Gtk.ApplicationWindow):
             if self.active is not tab:
                 self.space.previous = self.active
         tab.last_active = now
+        gone_from = self.active if self.active is not tab else None
         self.active = tab
+        self.float_leaving(gone_from)
         # A pin of the first space can be active in another space. It has no
         # place in the list of this space.
         if not tab.private and tab in self.tabs:
@@ -2690,11 +2851,35 @@ class Window(Gtk.ApplicationWindow):
         self.refresh()
         self.schedule_save()
 
+    def set_pin_listed(self, tab, on):
+        """Show the pin TAB as a row (ON) or a square. Upstream: Tab.listed."""
+        if not tab.pinned or tab not in self.tabs or tab.listed == bool(on):
+            return
+        tab.listed = bool(on)
+        self.refresh()
+        self.schedule_save()
+
+    def clear_loose_tabs(self):
+        """Close the loose tabs under the line. Pins stay. Upstream: Browser.swift:5668 (clear).
+
+        If the tab in front goes, an empty tab takes its place first.
+        """
+        going = [t for t in self.tabs if not t.pinned and not t.floating
+                 and self.split_of(t) is None]
+        if not going:
+            return
+        if self.active in going and not (len(going) == 1 and self._is_blank(going[0])):
+            self.open_tab()
+        for tab in going:
+            if tab is not self.active:
+                self.close_tab(tab)
+
     def unpin_tab(self, tab):
         """Make the pin TAB a loose tab. This clears its home and its name."""
         if not tab.pinned or tab not in self.tabs:
             return
         tab.pinned = False
+        tab.listed = False
         self._sort_tabs()
         self.refresh()
         self.schedule_save()
@@ -2783,6 +2968,20 @@ class Window(Gtk.ApplicationWindow):
         self.select_tab(shown[-1] if number == 9 else shown[min(number - 1, len(shown) - 1)])
 
     # tab callbacks
+    def heard(self, tab, noisy):
+        """A tab's sound started or stopped. Upstream: Player.swift:101."""
+        self.sounding.heard(tab, noisy, tab.stilled)
+
+    def player_tab(self):
+        """Return the tab that the player row is for, or None. Upstream: Player.swift:84."""
+        if self.side != "left" or self.strip.icons:
+            return None
+        return self.sounding.pick(self.shown_tabs(), self.visible_tabs(),
+                                  self.store.settings["sidebar_player"])
+
+    def sync_player(self):
+        self.strip.sync_player(self.player_tab())
+
     def tab_changed(self, tab):
         """A title, address or icon changed. Update its row in place."""
         if tab.peek:
@@ -2794,6 +2993,7 @@ class Window(Gtk.ApplicationWindow):
         self.strip.update(tab, self.active)
         if tab is self.active:
             self.sync_helm()
+        self.sync_player()
         self.schedule_save()
         if tab.favicon is not None and self.store.settings["bookmarks_bar"]:
             self._queue_bookmarks()
@@ -2955,10 +3155,31 @@ class Window(Gtk.ApplicationWindow):
         if tab.reader:
             tab.view.reload()
             return
+        if self.store.settings["reader_twins"]:
+            # Upstream: Tab.swift:519-524. A second press meanwhile is the same request.
+            tab.seek_twin()
+            return
+        self.guess_reader(tab)
+
+    def _reader_theme(self):
         keys = ("accent", "muted", "background", "lighter_background",
                 "foreground", "light_foreground")
         palette = self.colors if self.store.settings["reader_follows"] else theme.LIGHT
-        tab.run_in_world(js_call(read_resource("reader.js"), {k: palette[k] for k in keys}))
+        return {k: palette[k] for k in keys}
+
+    def guess_reader(self, tab):
+        """The page's own article, worked out from the page. Upstream: Tab.swift:566."""
+        if tab.view is None:
+            return
+        tab.run_in_world(js_call(read_resource("reader.js"), self._reader_theme()))
+        tab.reader = True
+
+    def show_twin(self, tab, html, title, source):
+        """Draw the site's markdown in the page. Upstream: Reader.swift:550 (show)."""
+        if tab.view is None:
+            return
+        tab.run_in_world(js_call(read_resource("reader-twin-show.js"), {
+            "html": html, "title": title, "from": source, "theme": self._reader_theme()}))
         tab.reader = True
 
     def start_hide(self):
@@ -3312,7 +3533,8 @@ class Window(Gtk.ApplicationWindow):
                 "shares_sign_ins": space.shares_sign_ins,
                 "tabs": [{"url": t.url, "title": t.page_title, "pinned": t.pinned,
                           "custom_title": t.custom_title, "home": t.home,
-                          "pin_title": t.pin_title} for t in normal],
+                          "pin_title": t.pin_title,
+                          "listed": bool(t.pinned and t.listed)} for t in normal],
                 # A pair with a private tab is not saved.
                 "splits": spaces.split_rows(normal, space.splits)})
         now = rows[self.space_index]
@@ -3345,6 +3567,7 @@ class Window(Gtk.ApplicationWindow):
                 tab.custom_title = row["custom_title"]
                 tab.home = row["home"]
                 tab.pin_title = row["pin_title"]
+                tab.listed = bool(row.get("listed") is True and row["pinned"])
                 space.tabs.append(tab)
             space.tabs.sort(key=lambda t: not t.pinned)
             if space.tabs:
@@ -3640,6 +3863,8 @@ class Window(Gtk.ApplicationWindow):
         below = tabmenu.tabs_below(self.tabs, tab, partner)
         return {
             "pinned": tab.pinned,
+            "pin_rows": bool(self.store.settings["pins_list"]),
+            "listed": tab.listed,
             "wandered": tab.wandered,
             "private": tab.private,
             "pinnable": shown,
@@ -3671,6 +3896,7 @@ class Window(Gtk.ApplicationWindow):
             "back": lambda *_: self.pin_go_home(tab),
             "rehome": lambda *_: self.pin_rehome(tab),
             "unpin": lambda *_: self.unpin_tab(tab),
+            "listed": lambda *_: self.set_pin_listed(tab, not tab.listed),
             "pin": lambda *_: self.pin_tab(tab),
             "swap": lambda *_: self.swap_split(tab),
             "separate": lambda *_: self.separate_split(tab),

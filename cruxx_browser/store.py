@@ -13,7 +13,7 @@ import tempfile
 import time
 import urllib.parse
 
-from . import (glass, importer, keymap, linkroutes, pins, popups, privacy, security, sidefold, sitesearch, sleep, spaces, tabplace,
+from . import (glass, importer, keymap, linkroutes, pins, popups, privacy, security, sidefold, sitesearch, sitestyles, sleep, spaces, tabplace,
                theme, wall, webmail)
 
 log = logging.getLogger(__name__)
@@ -134,6 +134,24 @@ DEFAULT_SETTINGS = {
     "layout_cards_full": False,
     "address_shown": False,
     "address_width": sidefold.ADDRESS_DEFAULT,
+    # Upstream: Prefs.swift:1379 (sidebar.player, on).
+    "sidebar_player": True,
+    # Upstream: Prefs.swift:1605 (sites.styles, on). Off keeps every style.
+    "sites_styles": True,
+    # Upstream: Prefs.swift:1557 (float.minimize, on), :1560 (float.away, off),
+    # :1561 (float.leave, on).
+    # Upstream: Prefs.swift:1578 (reader.twins, off).
+    "reader_twins": False,
+    # Upstream: Prefs.swift:1544 (newtab.recent, off), :1426 (home.grid, on).
+    "newtab_recent": False,
+    # Upstream: Prefs.swift:1519 (pins.list, off). Folders in rows (pins.folders) are not done.
+    "pins_list": False,
+    "home_grid": True,
+    "float_minimize": True,
+    "float_leave": True,
+    "float_away": False,
+    "style_editor_width": sitestyles.EDITOR_FIRST[0],
+    "style_editor_height": sitestyles.EDITOR_FIRST[1],
 }
 # Search engines that the omnibox knows. A test keeps this in step.
 ENGINES = ("duckduckgo", "google", "brave", "startpage", "kagi", "bing", "ecosia",
@@ -163,7 +181,9 @@ BOOL_OPTIONS = ("shield_enabled", "restore_session", "sleep_pinned",
                 "foot_profile_hidden", "tabs_reading", "spaces_links", "links_ask",
                 "links_little", "launcher_little", "tabs_popup_windows", "autoscroll",
                 "notifications_ask", "search_suggest", "tabs_swipe_back_closes",
-                "layout_cards", "layout_cards_full", "address_shown")
+                "layout_cards", "layout_cards_full", "address_shown", "sidebar_player", "sites_styles", "float_minimize", "float_leave",
+                "float_away", "reader_twins", "newtab_recent",
+                "home_grid", "pins_list")
 # Choice settings: key -> allowed values.
 CHOICES = {"look": theme.LOOKS, "glyph": GLYPHS, "mail_webmail": webmail.PROVIDERS,
            "peek_modifier": PEEK_MODIFIERS, "engine": ENGINES,
@@ -265,6 +285,12 @@ def check_option(key, value):
         raise ValueError("bad value for setting %r" % (key,))
     if key == "sidebar_width":
         if isinstance(value, int) and sidefold.clean_width(value) == value:
+            return value
+        raise ValueError("bad value for setting %r" % (key,))
+    if key in ("style_editor_width", "style_editor_height"):
+        low = sitestyles.EDITOR_LEAST[0 if key.endswith("width") else 1]
+        high = sitestyles.EDITOR_MOST[0 if key.endswith("width") else 1]
+        if isinstance(value, int) and not isinstance(value, bool) and low <= value <= high:
             return value
         raise ValueError("bad value for setting %r" % (key,))
     if key == "tabs_close_after":
@@ -491,7 +517,7 @@ def _clean_list(items, shape, allow_empty_url=False):
 _HISTORY_SHAPE = {"url": str, "title": str, "visits": int, "last": (int, float)}
 _BOOKMARK_SHAPE = {"url": str, "title": str}
 _TAB_SHAPE = {"url": str, "title": str, "pinned": bool, "custom_title": str,
-              "home": str, "pin_title": str}
+              "home": str, "pin_title": str, "listed": bool}
 
 
 class Store:
@@ -510,6 +536,8 @@ class Store:
             read_json(self._p("bookmarks.json"), []), _BOOKMARK_SHAPE)
         self.settings = self._load_settings()
         self.hidden = self._load_hidden()
+        self.styles = sitestyles.clean_styles(read_json(self._p("styles.json"), {}),
+                                              registrable_host)
         self.history_dirty = False
 
     def _p(self, name):
@@ -567,6 +595,11 @@ class Store:
         width = sidefold.clean_width(raw.get("sidebar_width"))
         if width is not None:
             out["sidebar_width"] = width
+        for key in ("style_editor_width", "style_editor_height"):
+            try:
+                out[key] = check_option(key, raw.get(key))
+            except ValueError:
+                pass
         out["tabs_close_after"] = sleep.clean_close_hours(raw.get("tabs_close_after"))
         awidth = sidefold.clean_address_width(raw.get("address_width"))
         if awidth is not None:
@@ -802,7 +835,8 @@ class Store:
                 # Older sessions have no custom title. Version 2 has no pin home.
                 rows = [pins.clean_pin_row(dict(
                             r, custom_title=r["custom_title"][:200]
-                            if isinstance(r.get("custom_title"), str) else ""))
+                            if isinstance(r.get("custom_title"), str) else "",
+                            listed=r.get("listed") is True and r.get("pinned") is True))
                         for r in rows if isinstance(r, dict)]
             return _clean_list(rows, _TAB_SHAPE, allow_empty_url=True)
 
@@ -824,6 +858,33 @@ class Store:
         self._write(self._p("session.json"),
                           {"version": spaces.SESSION_VERSION, "side": side,
                            "current": current, "spaces": space_rows})
+
+    # site styles (sitestyles.py)
+    def style_written(self, host):
+        """Return the CSS written for HOST, on or off."""
+        return self.styles.get(registrable_host(host), "")
+
+    def set_style(self, host, css):
+        """Keep CSS for HOST. Nothing but white space forgets the site.
+
+        Return True if it was kept. Change memory only if the write works.
+        """
+        site = registrable_host(host)
+        css = sitestyles.clean_css(css)
+        if not site or css is None:
+            return False
+        if css and site not in self.styles and len(self.styles) >= sitestyles.HOSTS_MAX:
+            return False
+        if self.styles.get(site, "") == css:
+            return True
+        updated = dict(self.styles)
+        if css:
+            updated[site] = css
+        else:
+            updated.pop(site, None)
+        self._write(self._p("styles.json"), updated)
+        self.styles = updated
+        return True
 
     # hidden rules
     def _load_hidden(self):
