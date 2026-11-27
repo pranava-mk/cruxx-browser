@@ -13,6 +13,10 @@ import logging
 import os
 import tempfile
 import threading
+import time
+
+# A drain at exit waits this long at most. A hung disk must not hang the exit.
+DRAIN_TIMEOUT_S = 5.0
 
 log = logging.getLogger(__name__)
 
@@ -70,11 +74,21 @@ class DiskQueue:
                 self._pending.pop(path, None)
             self._writer(path, data)
 
-    def drain(self):
-        """Wait until the queue is empty and the last write is done."""
+    def drain(self, timeout=DRAIN_TIMEOUT_S):
+        """Wait until the queue is empty and the last write is done.
+
+        Wait at most TIMEOUT seconds, so that a hung disk can not hang the exit.
+        Return True if the queue is empty, False if the time ran out.
+        """
+        deadline = time.monotonic() + timeout
         with self._cv:
             while self._pending or self._busy:
-                self._cv.wait(0.05)
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    log.warning("disk writes did not finish in %.0f s", timeout)
+                    return False
+                self._cv.wait(min(0.05, left))
+        return True
 
     def waiting(self):
         """Return the number of writes that wait."""
@@ -121,8 +135,8 @@ def write_now(path, data):
     QUEUE.write_now(path, data)
 
 
-def drain():
-    QUEUE.drain()
+def drain(timeout=DRAIN_TIMEOUT_S):
+    return QUEUE.drain(timeout)
 
 
 # A normal exit must not lose a waiting write.

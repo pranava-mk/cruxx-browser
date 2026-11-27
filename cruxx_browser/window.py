@@ -1,6 +1,5 @@
 """Main window: tab strip, stack of WebViews, omnibox and side panels."""
 
-import html
 import logging
 import os
 import time
@@ -17,7 +16,8 @@ from . import (capture, cleanlink, floatvideo, histhold, keymap, linkroutes, lit
                tabplace, theme, webmail)
 from .bookmarkbar import BookmarkBar  # noqa: E402
 from .sidepanel import SitePanel  # noqa: E402
-from .downloadbutton import DownloadsButton  # noqa: E402
+from .downloadbutton import DownloadsButton, may_open  # noqa: E402
+from . import spelllang  # noqa: E402
 from .forms import confirm  # noqa: E402
 from . import passwords as passwords_mod  # noqa: E402
 from .addressbar import (AddressPrompt, field_spot,  # noqa: E402
@@ -56,16 +56,6 @@ PERMISSION_KINDS = (
 
 # Kinds that are never saved. They are too broad to be a clear user choice.
 NEVER_REMEMBER = ("this permission", "camera or microphone")
-
-TLS_REASONS = (
-    ("UNKNOWN_CA", "The certificate authority is not trusted."),
-    ("BAD_IDENTITY", "The certificate is for a different site."),
-    ("NOT_ACTIVATED", "The certificate is not valid yet."),
-    ("EXPIRED", "The certificate has expired."),
-    ("REVOKED", "The certificate was revoked."),
-    ("INSECURE", "The certificate uses weak cryptography."),
-    ("GENERIC_ERROR", "The certificate has an unspecified error."),
-)
 
 
 def _configure_context(ctx):
@@ -233,10 +223,20 @@ class Panel(Gtk.Revealer):
         box.pack_start(label, False, False, 0)
         box.pack_start(bar, False, False, 0)
         box.pack_start(status, False, False, 0)
-        if item["done"]:
-            button = Gtk.Button(label="Open folder")
-            button.connect("clicked", lambda *_: self.win.open_folder(item))
-            box.pack_start(button, False, False, 0)
+        if item["done"] or item["failed"]:
+            # Agent B, pass M: Open, Show in folder, Retry.
+            buttons = Gtk.Box(spacing=6)
+            if item["done"]:
+                for text, action in (("Open", self.win.open_download),
+                                     ("Show in folder", self.win.show_download)):
+                    button = Gtk.Button(label=text)
+                    button.connect("clicked", lambda _b, act=action: act(item))
+                    buttons.pack_start(button, False, False, 0)
+            elif item.get("uri"):
+                button = Gtk.Button(label="Retry")
+                button.connect("clicked", lambda *_: self.win.retry_download(item))
+                buttons.pack_start(button, False, False, 0)
+            box.pack_start(buttons, False, False, 0)
         row.add(box)
         self.list.add(row)
 
@@ -256,7 +256,7 @@ class Panel(Gtk.Revealer):
             self.win.store.remove_bookmark(row.url)
             self.win.refresh_bookmarks()
         elif self.mode == "downloads":
-            self.win.downloads.remove(row.item)
+            self.win.forget_download(row.item)
         self.populate()
         return True
 
@@ -348,8 +348,17 @@ class Window(Gtk.ApplicationWindow):
         Gtk.Settings.get_default().connect(
             "notify::gtk-enable-animations", lambda *_: self.apply_motion())
         self._theme_watcher = theme.Watcher(self._on_theme_changed)
-        self.persistent_ctx = create_persistent_context()
         self.ephemeral_ctx = create_ephemeral_context()
+        try:
+            self.persistent_ctx = create_persistent_context()
+        except OSError as exc:
+            # The data folder is full or read only (R-12). Open the window anyway,
+            # with a context that keeps nothing.
+            log.warning("data folder not writable: %s", exc)
+            self.persistent_ctx = create_ephemeral_context()
+            GLib.idle_add(self.toast, "Data folder not writable. Sign-ins will not stay.")
+        self._write_toast_at = 0.0
+        self.store.on_write_error = self._on_write_error
         security.set_tracking_prevention(self.persistent_ctx, self.store.settings["sites_keep"])
         # The contexts of the spaces with their own sign-ins, by space id.
         # A context is made when the first view of its space needs it.
@@ -824,9 +833,20 @@ class Window(Gtk.ApplicationWindow):
 
     def apply_spelling(self):
         """Turn the spell checker of every web context on or off."""
-        on = self.store.settings["autocorrect"]
         for ctx in self.all_contexts() + [self.ephemeral_ctx]:
-            ctx.set_spell_checking_enabled(on)
+            self._set_spelling(ctx)
+
+    def _set_spelling(self, ctx):
+        """Set the spell checker of CTX from the setting and the locale (B5).
+
+        The languages come from LANG and its relatives. A missing dictionary
+        only turns the underlines off: WebKit does not crash. See spelllang.py.
+        """
+        on = self.store.settings["autocorrect"]
+        if on:
+            ctx.set_spell_checking_languages(
+                spelllang.languages(GLib.get_language_names()))
+        ctx.set_spell_checking_enabled(on)
 
     def apply_motion(self):
         """Read the reduce-motion switches. Mark the windows with the CSS class."""
@@ -1161,9 +1181,14 @@ class Window(Gtk.ApplicationWindow):
         ctx = self.space_ctxs.get(space.id)
         if ctx is None:
             data, cache = store.space_store_dirs(space.id)
-            ctx = create_persistent_context(data, cache)
+            try:
+                ctx = create_persistent_context(data, cache)
+            except OSError as exc:
+                log.warning("space folder not writable: %s", exc)
+                ctx = create_ephemeral_context()
+                self.toast("Data folder not writable. Sign-ins of this space will not stay.")
             ctx.connect("download-started", self._on_download_started)
-            ctx.set_spell_checking_enabled(self.store.settings["autocorrect"])
+            self._set_spelling(ctx)
             security.set_tracking_prevention(ctx, self.store.settings["sites_keep"])
             self._set_proxy(ctx)
             self.space_ctxs[space.id] = ctx
@@ -1221,6 +1246,8 @@ class Window(Gtk.ApplicationWindow):
         if view is not None:
             # Close the https try first. A dying view must not start a fallback load.
             tab._https_try = None
+            # Agent A: stop the timers of the tab, leave page full screen.
+            tab.view_gone()
             tab.view = None
             tab.stilled = False
             self.sounding.forget(tab)
@@ -1242,6 +1269,8 @@ class Window(Gtk.ApplicationWindow):
             self.stack.set_visible_child(self.blank_hint)
             return
         tab.ensure_view()
+        # Agent A: a load or a retry that waited for this tab goes now.
+        tab.shown()
         if tab.floating:
             self.stack.set_visible_child(self.float_hint)
             return
@@ -1768,6 +1797,20 @@ class Window(Gtk.ApplicationWindow):
             GLib.source_remove(self._toast_src)
         self._toast_src = GLib.timeout_add(TOAST_MS, self._hide_toast)
 
+    def _on_write_error(self, name):
+        """The store could not write NAME. Show one toast in five seconds.
+
+        This can run in the writer thread. The toast runs in the main loop.
+        Upstream: none (R-6). The data in memory stays as the disk is, or the
+        next save tries again.
+        """
+        def show():
+            if time.monotonic() - self._write_toast_at > 5:
+                self._write_toast_at = time.monotonic()
+                self.toast("Could not save %s. Is the disk full?" % name)
+            return False
+        GLib.idle_add(show)
+
     def _hide_toast(self):
         self._toast_src = 0
         motion.fade(self.toast_label, False)
@@ -1928,9 +1971,9 @@ class Window(Gtk.ApplicationWindow):
             if not quietly:
                 self.toast("No video on this page")
             return False
-        if quietly and (self.floats or tab.private
-                        or not floatvideo.knows_player(tab.url, self.player_hosts)
-                        or not tab.playing):
+        # Upstream fb50400: on its own, from any site's player. The script
+        # float-find-real.js (Isolate.real) keeps out previews and short clips.
+        if quietly and (self.floats or tab.private or not tab.playing):
             return False
 
         def found(_view, result, _data=None):
@@ -1950,7 +1993,8 @@ class Window(Gtk.ApplicationWindow):
                 self.toast("No video on this page")
             self._away_pending = False
 
-        view.run_javascript_in_world(read_resource("float-find.js"), "cruxx", None, found, None)
+        script = "float-find-real.js" if quietly else "float-find.js"
+        view.run_javascript_in_world(read_resource(script), "cruxx", None, found, None)
         return True
 
     def float_leaving(self, tab):
@@ -2297,12 +2341,14 @@ class Window(Gtk.ApplicationWindow):
             self._sync_loadline()
 
     def _sync_loadline(self):
-        """Show the loading line only while the tabs are folded away and the page loads."""
+        """Show the loading line while the page loads, with the tabs in sight too.
+
+        Upstream: 98550e0 (shows with the tabs in sight), 221e0ba (off by default).
+        """
         tab = self.active
         view = tab.view if tab is not None else None
         loading = view is not None and view.is_loading()
-        want = bool(self.store.settings["fold_loading_line"] and not self.strip_visible
-                    and loading)
+        want = bool(self.store.settings["fold_loading_line"] and loading)
         if want:
             self.loadline.set_fraction(view.get_estimated_progress())
         if want != self.loadline.get_visible():
@@ -2314,6 +2360,13 @@ class Window(Gtk.ApplicationWindow):
 
         With the setting "Confirm before quitting", ASK shows a question.
         """
+        running = sum(1 for d in self.downloads if not d["done"] and not d["failed"])
+        if running:
+            # R-14. Upstream asks before it quits with a download in flight.
+            return ask(self, "Quit while a download runs?",
+                       "%d download%s not finished. %s stop if you quit."
+                       % (running, " is" if running == 1 else "s are",
+                          "It will" if running == 1 else "They will"), "Quit")
         if not self.store.settings["quit_confirm"]:
             return True
         return ask(self, "Quit cruxx browser?", "Your windows and tabs will close.", "Quit")
@@ -2433,6 +2486,10 @@ class Window(Gtk.ApplicationWindow):
             url = self.clean_url(url, private)
         settings = self.store.settings
         tab = Tab(self, url, title, pinned, private)
+        if clean and security.is_file_url(url):
+            # Agent A: the user chose a local file (address field, command line, xdg-open).
+            # Page links never come here with a file: address. See Tab._file_allowed.
+            tab._user_files.add(url)
         # A tab that a link opened keeps its opener (setting "Swipe back closes ...").
         tab.opener = opener if link else None
         self._animate = not self._no_anim
@@ -2447,7 +2504,8 @@ class Window(Gtk.ApplicationWindow):
         self._sort_tabs()
         if background:
             # A tab that waits keeps no page until the user goes to it.
-            if url and not settings["tabs_lazy"] and security.loadable(url):
+            if url and not settings["tabs_lazy"] and (
+                    security.loadable(url) or url in tab._user_files):
                 tab.ensure_view()
             self.refresh()
             self.schedule_save()
@@ -2587,7 +2645,7 @@ class Window(Gtk.ApplicationWindow):
 
     def open_little(self, url, index=None):
         """Open URL in a little window. Its page uses the web context of space INDEX."""
-        if not security.loadable(url):
+        if not (security.loadable(url) or security.is_file_url(url)):
             return None
         tab = Tab(self, "")
         tab.space_hint = (self.spaces[index] if index is not None
@@ -2845,8 +2903,14 @@ class Window(Gtk.ApplicationWindow):
             chosen = tabplace.after_close(
                 self.tabs, index, self.space.previous,
                 settings["tabs_close_goes_back"] or going_back, settings["tabs_new_after_last"],
-                partner)
-            if chosen is None:
+                partner, blank=not tab.url or tab.url == "about:blank", empty_closes=True)
+            if chosen == tabplace.CLOSE_WINDOW:
+                # An empty tab beside pins that are all put down: the window closes,
+                # so that pin, new tab, pin, new tab does not loop. Upstream: 0a5a44c.
+                GLib.idle_add(self.close)
+                chosen = None
+                self.open_tab()
+            elif chosen is None:
                 self.open_tab()
             else:
                 self.select_tab(chosen)
@@ -3413,21 +3477,6 @@ class Window(Gtk.ApplicationWindow):
         for bar in self.bars.get_children():
             bar.set_visible(bar.tab is self.active)
 
-    def show_tls_error(self, tab, uri, flags):
-        reasons = [text for name, text in TLS_REASONS
-                   if flags & getattr(Gio.TlsCertificateFlags, name)]
-        items = "".join("<li>%s</li>" % html.escape(r) for r in reasons)
-        c = self.colors
-        page = (
-            "<!doctype html><meta charset=utf-8><title>Connection not private</title>"
-            "<style>body{font:16px system-ui,\"Adwaita Sans\",sans-serif;background:%s;color:%s;max-width:40em;"
-            "margin:4em auto;padding:0 1em}h1{color:%s}code{color:%s}</style>"
-            "<h1>Connection not private</h1><p>cruxx browser stopped this page "
-            "because it cannot verify the site.</p><p><code>%s</code></p><ul>%s</ul>"
-        ) % (c["background"], c["foreground"], c["red"], c["accent"],
-             html.escape(uri or ""), items)
-        tab.view.load_alternate_html(page, uri or "about:blank", None)
-
     def confirm_external(self, uri, source_host=""):
         if self._external_open:
             # One dialog at a time. Drop the extra request.
@@ -3454,9 +3503,15 @@ class Window(Gtk.ApplicationWindow):
 
     # downloads
     def _on_download_started(self, _ctx, download):
+        try:
+            uri = download.get_request().get_uri()
+        except (AttributeError, GLib.Error):
+            uri = ""
+        # "path" is the file that we made for it. "uri" is for Retry.
         item = {"name": "download", "progress": 0.0, "done": False,
                 "failed": False, "dir": "", "download": download,
-                "view": download.get_web_view()}
+                "view": download.get_web_view(), "path": "",
+                "uri": uri if security.loadable(uri) else ""}
         self.downloads.append(item)
         del self.downloads[:-50]
         self.dl_button.sync()
@@ -3587,6 +3642,9 @@ class Window(Gtk.ApplicationWindow):
                         return
                 item["name"] = safe
                 item["dir"] = folder
+                item["path"] = final
+                if item.pop("keep_folder", False) and self.set_option("downloads_dir", folder):
+                    self.toast("New download folder: " + folder)
                 # The chooser asked about an old file, or the empty file is ours.
                 download.set_allow_overwrite(True)
                 download.set_destination(GLib.filename_to_uri(final, None))
@@ -3606,13 +3664,15 @@ class Window(Gtk.ApplicationWindow):
             name, path = security.reserve_name(
                 directory, security.safe_download_name(suggested))
         except OSError as exc:
+            # The folder refuses us. Ask where to save, once, and keep that
+            # folder. Upstream: Browser.swift:10498 (commit 67ce0e8).
             log.warning("download destination failed: %s", exc)
-            item["failed"] = True
-            download.cancel()
-            self.panel.schedule()
+            item["keep_folder"] = True
+            self._ask_destination(download, directory, suggested, item)
             return True
         item["name"] = name
         item["dir"] = directory
+        item["path"] = path
         # The empty file is ours. WebKit may write into it.
         download.set_allow_overwrite(True)
         download.set_destination(GLib.filename_to_uri(path, None))
@@ -3628,10 +3688,91 @@ class Window(Gtk.ApplicationWindow):
         item, failed = args[-2], args[-1]
         if failed:
             item["failed"] = True
+            self._drop_empty(item)
         else:
             item["done"] = True
         self.dl_button.sync()
         self.panel.schedule()
+
+    @staticmethod
+    def _drop_empty(item):
+        """Delete the empty file that we made for a download that did not work (R-5)."""
+        path = item.get("path")
+        item["path"] = ""
+        if not path:
+            return
+        try:
+            if (os.path.isfile(path) and not os.path.islink(path)
+                    and os.path.getsize(path) == 0):
+                os.unlink(path)
+        except OSError as exc:
+            log.warning("empty download file not removed: %s", exc)
+
+    def forget_download(self, item):
+        """Take ITEM off the list.
+
+        A running download goes on. WebKit 2.54 here crashes in
+        webkit_download_cancel for a download that is under way (found in pass M),
+        so no cancel call is made after the start.
+        """
+        if item in self.downloads:
+            self.downloads.remove(item)
+        self.dl_button.sync()
+
+    def open_download(self, item):
+        """Open the finished file with the program of the system."""
+        path = item.get("path")
+        if not path or not os.path.isfile(path):
+            self.toast("The file is not there any more")
+            return
+        if not may_open(path):
+            # A program or script must not start from one click. Show it instead.
+            self.toast("This kind of file does not open from here. Show it in the folder.")
+            return
+        try:
+            Gio.AppInfo.launch_default_for_uri(GLib.filename_to_uri(path, None), None)
+        except GLib.Error as exc:
+            log.warning("open file failed: %s", exc.message)
+            self.toast("No program opens this file")
+
+    def show_download(self, item):
+        """Show the file in the file manager. Fall back to the folder.
+
+        Method ShowItems of org.freedesktop.FileManager1 selects the file.
+        """
+        path = item.get("path")
+        if not path or not os.path.exists(path):
+            self.open_folder(item)
+            return
+        uri = GLib.filename_to_uri(path, None)
+
+        def done(conn, result):
+            try:
+                conn.call_finish(result)
+            except GLib.Error as exc:
+                log.debug("ShowItems failed: %s", exc.message)
+                self.open_folder(item)
+
+        try:
+            conn = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            conn.call("org.freedesktop.FileManager1", "/org/freedesktop/FileManager1",
+                      "org.freedesktop.FileManager1", "ShowItems",
+                      GLib.Variant("(ass)", ([uri], "")), None,
+                      Gio.DBusCallFlags.NONE, 3000, None, done)
+        except GLib.Error as exc:
+            log.debug("no session bus: %s", exc.message)
+            self.open_folder(item)
+
+    def retry_download(self, item):
+        """Start a failed download again from its address."""
+        uri = item.get("uri")
+        tab = self.active
+        view = tab.view if tab is not None and tab.view is not None else item.get("view")
+        if not uri or view is None:
+            self.toast("This download can not start again")
+            return
+        self.forget_download(item)
+        view.download_uri(uri)
 
     def open_folder(self, item):
         try:
@@ -3691,6 +3832,10 @@ class Window(Gtk.ApplicationWindow):
 
     def _restore_session(self, urls, private_urls):
         session = self.store.load_session()
+        if self.store.recovered:
+            # R-13: tell the user. The bad file stays as a copy.
+            GLib.idle_add(self.toast, "Could not read your last session. Saved copy: "
+                          + os.path.basename(self.store.recovered))
         self.side = session["side"]
         self._layout()
         restored = []
@@ -3777,9 +3922,8 @@ class Window(Gtk.ApplicationWindow):
             return self._do(lambda: self.active and self.active.view and self.active.view.reload())
         if name == "F11":
             return self._do(lambda: self.set_page_fullscreen(not self._fullscreen))
-        if name == "F12" and self.opts.dev:
-            return self._do(lambda: self.active and self.active.view
-                            and self.active.view.get_inspector().show())
+        if name == "F12":
+            return self._do(self.open_inspector)
         if alt and not ctrl:
             if name == "Left":
                 return self._do(self._back)
@@ -3827,6 +3971,9 @@ class Window(Gtk.ApplicationWindow):
             return self._do(self.reopen_closed)
         action = keymap.match(self.store.settings["shortcut_keys"], name, shift, ctrl,
                               shortcuts.super_held(event.state))
+        if action is None and not alt:
+            # Old keys that stay (Agent B, pass M).
+            action = shortcuts.alias_action(name, shift, event.state)
         return self._do(getattr(self, action)) if action else False
 
     def show_key_numbers(self, on):
@@ -3867,11 +4014,32 @@ class Window(Gtk.ApplicationWindow):
             self.panel.close()
         elif self._find_open:
             self.close_find()
+        elif self.active and self.active.view and self.active.view.is_loading():
+            # Esc stops a load, like in other browsers (B1).
+            self.active.view.stop_loading()
         elif self.active and self.active.view and self.active.url:
             self.active.run_in_world("if (window.__cruxxPick) { window.__cruxxPick.stop(); }")
             return False
         else:
             return False
+        return True
+
+    def open_inspector(self):
+        """F12: show the web inspector of the page in front. No --dev needed (B1)."""
+        tab = self.active
+        if tab is not None and tab.view is not None:
+            tab.view.get_settings().set_enable_developer_extras(True)
+            tab.view.get_inspector().show()
+
+    def print_page(self):
+        """Ctrl+P: the GTK print dialog. It can print to a PDF file too (B2)."""
+        tab = self.active
+        if tab is None or tab.view is None or self._is_blank(tab):
+            return False
+        op = WebKit2.PrintOperation.new(tab.view)
+        op.connect("failed", lambda _o, err: self.toast("Could not print the page"))
+        self._print_op = op
+        op.run_dialog(self)
         return True
 
     def _close_active(self):

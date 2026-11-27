@@ -55,7 +55,8 @@ ACTIONS = (
     ("Copy link", "copy_url", ("copy url", "copy address"), True),
     ("Reopen closed tab", "reopen_closed", ("undo close",), False),
     ("Capture page as picture", "capture_png", ("screenshot", "snapshot", "png"), True),
-    ("Capture page as PDF", "capture_pdf", ("save as pdf", "print"), True),
+    ("Print page", "print_page", ("print", "printer", "pdf"), True),
+    ("Capture page as PDF", "capture_pdf", ("save as pdf",), True),
     ("Float video", "toggle_float", ("picture in picture", "pip"), True),
     ("Pin or unpin tab", "toggle_pin", ("pin", "unpin"), True),
 )

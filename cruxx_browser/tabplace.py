@@ -30,19 +30,45 @@ def insert_index(tabs, anchor, place, from_link=False, beside=False):
     return max(tabs.index(anchor) + 1, start)
 
 
-def after_close(tabs, index, previous, go_back=False, new_after_last=False, partner=None):
+CLOSE_WINDOW = "close-window"
+
+
+def _put_down(tab):
+    """Return True if TAB is a pin with no page open (a pin put down)."""
+    return bool(tab.pinned and getattr(tab, "asleep", False))
+
+
+def after_close(tabs, index, previous, go_back=False, new_after_last=False, partner=None,
+                blank=False, empty_closes=False):
     """Return the tab to select after a close, or None to open a new tab.
 
     TABS is the list without the closed tab. INDEX is the place of the closed
     tab. PREVIOUS is the tab seen before it. PARTNER is the other pane of a pair.
+    BLANK is true if the closed tab was an empty new tab. With EMPTY_CLOSES, the
+    result CLOSE_WINDOW means: close the window.
+
+    An empty tab that closes with only pins beside it goes back to a pin that
+    is still open. It does not wake a pin that was put down. With only pins
+    put down, the window closes (or None, if EMPTY_CLOSES is false), so the
+    keys pin, new tab, pin, new tab do not loop.
+    Upstream: Browser.swift:5683 (backToPin), 5726-5735, 5743 (eeaa0c5, 0a5a44c).
     """
     if not tabs:
         return None
-    if new_after_last and all(t.pinned for t in tabs):
+    only_pins = all(t.pinned for t in tabs)
+    if blank and only_pins and partner is None:
+        open_pins = [t for t in tabs if not _put_down(t)]
+        if open_pins:
+            if previous in open_pins:
+                return previous
+            return open_pins[0]
+        return CLOSE_WINDOW if empty_closes else None
+    if new_after_last and only_pins:
         return None
     if partner is not None and partner in tabs:
         return partner
-    if go_back and previous in tabs:
+    # A pin put down is not a place to go back to (0a5a44c).
+    if go_back and previous in tabs and not _put_down(previous):
         return previous
     return tabs[min(index, len(tabs) - 1)]
 

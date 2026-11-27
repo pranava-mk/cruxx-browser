@@ -21,12 +21,25 @@ PROXY_DIRECT = ("localhost", "127.0.0.1", "::1")
 PROXY_HOST_MAX = 253
 
 
+# Names that only mean something on a home or office network. No certificate authority
+# names them, so https there is a failure, not a page. Upstream: Address.swift:82 (lanName),
+# commit 16fd7dc. ".test" and ".localhost" are reserved names that we keep as before.
+LAN_SUFFIXES = (".localhost", ".test", ".local", ".lan", ".home", ".home.arpa",
+                ".localdomain", ".internal")
+
+
+def lan_name(host):
+    """True if HOST is a name of a home or office network (.local, .lan, ...)."""
+    host = (host or "").lower().strip(".")
+    return host in ("home.arpa",) or host.endswith(LAN_SUFFIXES)
+
+
 def local_host(host):
     """Return True if HOST is a local name that has no HTTPS: leave it as typed."""
     host = (host or "").lower().strip(".")
     if not host:
         return True
-    if host == "localhost" or host.endswith((".localhost", ".test", ".local")):
+    if host == "localhost" or lan_name(host):
         return True
     try:
         ipaddress.ip_address(host.strip("[]"))

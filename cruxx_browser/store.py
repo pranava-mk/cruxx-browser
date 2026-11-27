@@ -108,7 +108,7 @@ DEFAULT_SETTINGS = {
     "privacy_proxy_port": 0,
     "links_peek_stays": False,
     "links_option_split": False,
-    "wheel_smooth": True,
+    "wheel_smooth": False,
     "shortcut_keys": {},
     "sidebar_hides": False,
     "sidebar_fold_icons": False,
@@ -446,8 +446,33 @@ def write_json_atomic(path, obj):
     diskq.write_now(path, json.dumps(obj).encode("utf-8"))
 
 
-def read_json(path, default):
-    """Read JSON from PATH. Move a corrupt file aside. Return DEFAULT then."""
+# PATH -> the new name of the file that read_json moved aside last. The store
+# reads it once, to tell the user (see Store.recovered).
+LAST_MOVED = {}
+KEEP_MOVED = 3
+
+
+def _prune_moved(path, suffix):
+    """Keep the KEEP_MOVED newest copies "PATH.SUFFIX-<time>". Delete the others."""
+    directory, name = os.path.split(path)
+    prefix = name + "." + suffix + "-"
+    try:
+        old = sorted(n for n in os.listdir(directory) if n.startswith(prefix))
+    except OSError:
+        return
+    # The time is in seconds, so the order of the names is the order of the time.
+    for extra in sorted(old, key=lambda n: (len(n), n))[:-KEEP_MOVED]:
+        try:
+            os.unlink(os.path.join(directory, extra))
+        except OSError:
+            pass
+
+
+def read_json(path, default, suffix="corrupt"):
+    """Read JSON from PATH. Move a corrupt file aside. Return DEFAULT then.
+
+    The copy is "PATH.SUFFIX-<time>". Only the newest KEEP_MOVED copies stay.
+    """
     try:
         with open(path, "r", encoding="utf-8") as handle:
             return json.load(handle)
@@ -460,7 +485,10 @@ def read_json(path, default):
         return default
     except (ValueError, UnicodeDecodeError, RecursionError, TypeError):
         try:
-            os.replace(path, "%s.corrupt-%d" % (path, int(time.time())))
+            moved = "%s.%s-%d" % (path, suffix, int(time.time()))
+            os.replace(path, moved)
+            LAST_MOVED[path] = moved
+            _prune_moved(path, suffix)
         except OSError:
             pass
         log.warning("corrupt data file moved aside: %s", os.path.basename(path))
@@ -494,11 +522,22 @@ def valid_selector(sel):
             and not any(ord(ch) < 32 for ch in sel))
 
 
-def _clean_list(items, shape, allow_empty_url=False):
+URL_MAX = 2048
+TITLE_MAX = 300
+
+
+def cap_title(title):
+    """Return TITLE cut to TITLE_MAX characters. A title can come from any page."""
+    return title[:TITLE_MAX] if isinstance(title, str) else ""
+
+
+def _clean_list(items, shape, allow_empty_url=False, capped=False):
     """Keep the dicts in ITEMS that match SHAPE (key -> type tuple).
 
     Drop an entry when its "url" may not be loaded (see security.loadable).
     An empty URL is only kept when ALLOW_EMPTY_URL is true (blank tabs).
+    With CAPPED (history and session) the title is cut to TITLE_MAX. A URL
+    longer than URL_MAX is dropped with its entry, or becomes "" for a tab.
     """
     out = []
     if not isinstance(items, list):
@@ -512,6 +551,14 @@ def _clean_list(items, shape, allow_empty_url=False):
         if ok and "url" in shape:
             url = item["url"]
             ok = (allow_empty_url and url == "") or security.loadable(url)
+        if ok and capped:
+            item = dict(item)
+            if "title" in item:
+                item["title"] = cap_title(item["title"])
+            if len(item.get("url", "")) > URL_MAX:
+                if not allow_empty_url:
+                    continue
+                item["url"] = ""
         if ok:
             out.append({k: item[k] for k in shape})
     return out
@@ -521,6 +568,14 @@ _HISTORY_SHAPE = {"url": str, "title": str, "visits": int, "last": (int, float)}
 _BOOKMARK_SHAPE = {"url": str, "title": str}
 _TAB_SHAPE = {"url": str, "title": str, "pinned": bool, "custom_title": str,
               "home": str, "pin_title": str, "listed": bool, "folder": str, "group": str}
+
+
+def _capped_tab(tab):
+    """Return a copy of the session row TAB with a short title and URL."""
+    row = dict(tab, title=cap_title(tab.get("title", "")))
+    if len(row.get("url", "")) > URL_MAX:
+        row["url"] = ""
+    return row
 
 
 class Store:
@@ -534,9 +589,14 @@ class Store:
         make_private_dir(self.dir)
         make_private_dir(self.cfg)
         self.on_dirty = None
+        # Called with the file name when a write fails (any thread). The window
+        # shows a toast. See Window._on_write_error.
+        self.on_write_error = None
+        # Set when session.json was corrupt and moved aside: the new path.
+        self.recovered = ""
         self._digests = {}
         self.history = _clean_list(
-            read_json(self._p("history.json"), []), _HISTORY_SHAPE)
+            read_json(self._p("history.json"), []), _HISTORY_SHAPE, capped=True)
         self.bookmarks = _clean_list(
             read_json(self._p("bookmarks.json"), []), _BOOKMARK_SHAPE)
         self.settings = self._load_settings()
@@ -651,7 +711,19 @@ class Store:
         """Write OBJ to PATH as JSON. Do nothing in a read only store."""
         if self.read_only:
             return
-        write_json_atomic(path, obj)
+        try:
+            write_json_atomic(path, obj)
+        except OSError:
+            self._write_failed(path)
+            raise
+
+    def _write_failed(self, path):
+        """Tell the window that a write failed. Never raise."""
+        if self.on_write_error is not None:
+            try:
+                self.on_write_error(os.path.basename(path))
+            except Exception:
+                log.exception("write error hook failed")
 
     def _write_later(self, path, obj):
         """Queue OBJ as JSON for PATH. The background writer writes it.
@@ -667,7 +739,12 @@ class Store:
         if self._digests.get(path) == digest:
             return
         self._digests[path] = digest
-        diskq.put(path, data, lambda failed: self._digests.pop(failed, None))
+        diskq.put(path, data, self._background_failed)
+
+    def _background_failed(self, path):
+        # Forget the bytes, so that the next save tries again.
+        self._digests.pop(path, None)
+        self._write_failed(path)
 
     def save_settings(self):
         self._write(self._p("settings.json"), self.settings)
@@ -784,8 +861,9 @@ class Store:
 
     # history
     def add_visit(self, url, title):
-        if not url.startswith(("http://", "https://")):
+        if not url.startswith(("http://", "https://")) or len(url) > URL_MAX:
             return
+        title = cap_title(title)
         now = time.time()
         entry = self._by_url.get(url)
         if entry is not None:
@@ -865,8 +943,14 @@ class Store:
         return True
 
     def remove_bookmark(self, url):
-        self.bookmarks = [b for b in self.bookmarks if b["url"] != url]
-        self._write(self._p("bookmarks.json"), self.bookmarks)
+        before = self.bookmarks
+        self.bookmarks = [b for b in before if b["url"] != url]
+        try:
+            self._write(self._p("bookmarks.json"), self.bookmarks)
+        except OSError:
+            # Memory must stay as the disk is.
+            self.bookmarks = before
+            raise
 
     # session
     def load_session(self):
@@ -874,7 +958,9 @@ class Store:
 
         The keys "tabs" and "active" are those of the current space.
         """
-        raw = read_json(self._p("session.json"), {})
+        session_path = self._p("session.json")
+        raw = read_json(session_path, {}, suffix="bad")
+        self.recovered = LAST_MOVED.pop(session_path, "")
         if not isinstance(raw, dict):
             raw = {}
 
@@ -888,7 +974,7 @@ class Store:
                             folder=r["folder"] if isinstance(r.get("folder"), str) else "",
                             group=r["group"] if isinstance(r.get("group"), str) else ""))
                         for r in rows if isinstance(r, dict)]
-            return _clean_list(rows, _TAB_SHAPE, allow_empty_url=True)
+            return _clean_list(rows, _TAB_SHAPE, allow_empty_url=True, capped=True)
 
         found = spaces.migrate(raw, clean_tabs)
         side = raw.get("side") if raw.get("side") in ("left", "top") else "left"
@@ -905,6 +991,8 @@ class Store:
             space_rows = [{"name": spaces.DEFAULT_NAME, "icon": "H", "tabs": tabs,
                            "active": active, "splits": [], "id": spaces.new_id(),
                            "colour": 0, "shares_sign_ins": True}]
+        space_rows = [dict(row, tabs=[_capped_tab(t) for t in row.get("tabs", [])])
+                      for row in space_rows]
         self._write_later(self._p("session.json"),
                           {"version": spaces.SESSION_VERSION, "side": side,
                            "current": current, "spaces": space_rows})

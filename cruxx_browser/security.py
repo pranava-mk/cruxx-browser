@@ -20,6 +20,9 @@ WEBKIT_SETTINGS = {
     "enable-mediasource": True,
     "enable-smooth-scrolling": True,
 }
+# WebRTC: WebKitGTK 2.54.1 of this system has no WebRTC. Tested with "enable-webrtc"
+# True: RTCPeerConnection stays undefined (the build leaves WebRTC out). So the
+# setting is not set. Video calls in a page need a WebKit build with WebRTC.
 
 # WebKit 2.54 ignores these and prints a warning when they are set.
 DEPRECATED_NOOP = ("enable-hyperlink-auditing",)
@@ -99,6 +102,19 @@ def scheme_decision(uri, is_main_frame):
     if scheme == "javascript":
         return "block"
     return "external"
+
+
+def is_file_url(uri):
+    """True for a file: address of this computer: no host, or "localhost".
+
+    The address field and the command line may open it. A page link may not.
+    See Tab.load and Tab._file_allowed.
+    """
+    try:
+        parts = urllib.parse.urlsplit((uri or "").strip())
+    except ValueError:
+        return False
+    return parts.scheme.lower() == "file" and parts.netloc.lower() in ("", "localhost")
 
 
 def _truncate(text, limit):

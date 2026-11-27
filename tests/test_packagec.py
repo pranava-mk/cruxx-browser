@@ -76,7 +76,7 @@ class KeysTest(unittest.TestCase):
         self.assertIsNone(shortcuts.number_action(True, True, True))
 
     def test_defaults_match_tables(self):
-        self.assertEqual(keymap.default_combo("open_tab"), "super+t")
+        self.assertEqual(keymap.default_combo("open_tab"), "ctrl+t")
         self.assertEqual(keymap.default_combo("_close_active"), "ctrl+w")
         self.assertEqual(keymap.default_combo("reopen_closed"), "ctrl+shift+t")
         for action in keymap.ACTIONS:
@@ -87,13 +87,13 @@ class KeysTest(unittest.TestCase):
         for key, action in shortcuts.SHIFT.items():
             self.assertEqual(keymap.match({}, key, True, True, False), action)
 
-    def test_ctrl_t_is_not_new_tab(self):
-        self.assertIsNone(keymap.match({}, "t", False, True, False))
+    def test_ctrl_t_is_new_tab(self):
+        self.assertEqual(keymap.match({}, "t", False, True, False), "open_tab")
 
     def test_bind_and_match(self):
-        custom, problem = keymap.bind({}, "_close_active", "ctrl+e")
+        custom, problem = keymap.bind({}, "_close_active", "ctrl+g")
         self.assertIsNone(problem)
-        self.assertEqual(keymap.match(custom, "e", False, True, False), "_close_active")
+        self.assertEqual(keymap.match(custom, "g", False, True, False), "_close_active")
         self.assertIsNone(keymap.match(custom, "w", False, True, False))
 
     def test_conflict_refused(self):
@@ -125,19 +125,19 @@ class KeysTest(unittest.TestCase):
         self.assertEqual(keymap.reset(custom, "_reload")["_reload"], "")
 
     def test_clean_custom(self):
-        raw = {"_close_active": "ctrl+e", "nope": "ctrl+q", "_reload": 5,
-               "open_find": "ctrl+e", "bookmark": "ctrl+1", "copy_url": "ctrl+f"}
-        self.assertEqual(keymap.clean_custom(raw), {"_close_active": "ctrl+e"})
+        raw = {"_close_active": "ctrl+g", "nope": "ctrl+q", "_reload": 5,
+               "open_find": "ctrl+g", "bookmark": "ctrl+1", "copy_url": "ctrl+f"}
+        self.assertEqual(keymap.clean_custom(raw), {"_close_active": "ctrl+g"})
         self.assertEqual(keymap.clean_custom("x"), {})
         self.assertEqual(keymap.clean_custom({"_close_active": "ctrl+w"}), {})
 
     def test_label(self):
         self.assertEqual(keymap.label("ctrl+shift+t"), "Ctrl or Super+Shift+T")
         self.assertEqual(keymap.label(""), "None")
-        self.assertEqual(keymap.from_event("e", False, True, False), "ctrl+e")
-        self.assertEqual(keymap.from_event("e", True, True, True), "super+shift+e")
+        self.assertEqual(keymap.from_event("g", False, True, False), "ctrl+g")
+        self.assertEqual(keymap.from_event("g", True, True, True), "super+shift+g")
         self.assertIsNone(keymap.from_event("1", False, True, False))
-        self.assertIsNone(keymap.from_event("e", False, False, False))
+        self.assertIsNone(keymap.from_event("g", False, False, False))
 
 
 class StoreTest(unittest.TestCase):
@@ -162,12 +162,12 @@ class StoreTest(unittest.TestCase):
             os.makedirs(tmp + "/c/cruxx-browser")
             with open(tmp + "/c/cruxx-browser/settings.json", "w") as handle:
                 handle.write('{"privacy_proxy_host": "a b", "privacy_proxy_port": "x",'
-                             ' "shortcut_keys": {"_reload": "ctrl+1", "_back": "ctrl+e"},'
+                             ' "shortcut_keys": {"_reload": "ctrl+1", "_back": "ctrl+g"},'
                              ' "privacy_gpc": 3, "spaces": false}')
             loaded = store.Store(read_only=True).settings
             self.assertEqual(loaded["privacy_proxy_host"], "")
             self.assertEqual(loaded["privacy_proxy_port"], 0)
-            self.assertEqual(loaded["shortcut_keys"], {"_back": "ctrl+e"})
+            self.assertEqual(loaded["shortcut_keys"], {"_back": "ctrl+g"})
             self.assertTrue(loaded["privacy_gpc"])
             self.assertFalse(loaded["spaces"])
 

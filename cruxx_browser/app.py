@@ -9,7 +9,7 @@ gi.require_version("Gdk", "3.0")
 gi.require_version("WebKit2", "4.1")
 from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
-from . import (browsetest, featuretest, looktest, omnibox, passftest, passhtest, passitest, passjtest, pintest, privacytest, pwtest,  # noqa: E402
+from . import (browsetest, featuretest, looktest, omnibox, passftest, passhtest, passitest, passjtest, passmatest, passmbtest, pintest, privacytest, pwtest,  # noqa: E402
                routetest, sidetest, spacetest, store, tabtest)
 from .shield import Shield  # noqa: E402
 from .window import Window  # noqa: E402
@@ -50,6 +50,13 @@ class CruxxApp(Gtk.Application):
 
     def _on_stop_signal(self):
         log.debug("stop signal received")
+        # A dialog with its own loop can hold the quit. Save the session first (R-7).
+        if self.window is not None and self.store is not None:
+            try:
+                self.window.save_session()
+                self.store.close()
+            except Exception:
+                log.exception("save at stop signal failed")
         self.quit()
         return GLib.SOURCE_REMOVE
 
@@ -94,6 +101,8 @@ class CruxxApp(Gtk.Application):
                 or opts.test_action in passhtest.ACTIONS \
                 or opts.test_action in passitest.ACTIONS \
                 or opts.test_action in passjtest.ACTIONS \
+                or opts.test_action in passmbtest.ACTIONS \
+                or opts.test_action in passmatest.ACTIONS \
                 or opts.test_action in routetest.ACTIONS \
                 or opts.test_action in privacytest.ACTIONS:
             # The pin tests use pages of a local server. They never use the network.
@@ -233,6 +242,10 @@ class CruxxApp(Gtk.Application):
             return passitest.Driver(self, action, self.pw_port).start()
         if action in passjtest.ACTIONS:
             return passjtest.Driver(self, action, self.pw_port).start()
+        if action in passmbtest.ACTIONS:
+            return passmbtest.Driver(self, action, self.pw_port).start()
+        if action in passmatest.ACTIONS:
+            return passmatest.Driver(self, action, self.pw_port).start()
         if action in routetest.ACTIONS:
             return routetest.Driver(self, action, self.pw_port).start()
         if action in browsetest.ACTIONS:

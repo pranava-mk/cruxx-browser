@@ -186,6 +186,9 @@ class SettingsWindow(Gtk.Window):
         self.stack.set_visible_child_name(index.page_title(page_id))
         self._set_heading()
         self.present()
+        # Find a setting takes the keys when Settings opens.
+        # Upstream: Settings.swift, commit a3bcf2a.
+        self.find_entry.grab_focus()
 
     def _set_heading(self):
         for child in self.heading_icon.get_children():
@@ -207,7 +210,9 @@ class SettingsWindow(Gtk.Window):
                               | Gdk.ModifierType.MOD4_MASK)
         if event.keyval == Gdk.KEY_Escape:
             if self.query:
+                # Escape empties the field and lets go of the keys.
                 self._clear_find()
+                self.nav.grab_focus()
                 return True
             self.destroy()
             return True
@@ -639,7 +644,7 @@ class SettingsWindow(Gtk.Window):
         word.set_width_chars(8)
         template = Gtk.Entry(hexpand=True)
         template.set_max_length(sitesearch.TEMPLATE_MAX)
-        template.set_placeholder_text("https://www.youtube.com/results?search_query=%s")
+        template.set_placeholder_text("e.g. https://youtube.com/results?search_query=%s")
         add = Gtk.Button(label="Add")
         form = Gtk.Box(spacing=6)
         for widget in (word, template, add):
@@ -670,7 +675,7 @@ class SettingsWindow(Gtk.Window):
             if why:
                 self._say(why)
                 return
-            fresh = {"keyword": word.get_text().strip(), "template": template.get_text().strip()}
+            fresh = {"keyword": word.get_text().strip(), "template": sitesearch.address(template.get_text())}
             self._set("keywords", current + [fresh])
             word.set_text("")
             template.set_text("")
@@ -1226,8 +1231,6 @@ class SettingsWindow(Gtk.Window):
         for number, (keys, action) in enumerate(shortcuts.SPECIAL):
             fixed.attach(label(keys, "cruxx-key"), 0, number, 1, 1)
             fixed.attach(label(action, "muted", wrap=True), 1, number, 1, 1)
-        if self.win.opts.dev:
-            fixed.attach(label("F12: Web inspector (--dev)", "cruxx-note"), 0, 9999, 2, 1)
         box.pack_start(fixed, False, False, 0)
         fill()
         return box

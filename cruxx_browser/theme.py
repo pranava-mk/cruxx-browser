@@ -257,7 +257,7 @@ scrollbar.overlay-indicator:hover trough {{ background-color: {frame}; }}
 /* Pin folder heading: name medium (PinFolderViews.swift:93). */
 .cruxx-folder .cruxx-title {{ font-weight: 500; }}
 .cruxx-pin {{ background-color: {tile_f}; color: {muted_ink}; }}
-.cruxx-pin.hover {{ background-color: {hover_f}; color: {ink70}; }}
+.cruxx-pin.hover {{ background-color: {wash_f}; color: {ink70}; }}
 .cruxx-pin.live {{ background-color: {pin_live_f}; color: {foreground}; }}
 .cruxx-new {{ color: {faint_ink}; }}
 .cruxx-new label {{ color: {faint_ink}; }}

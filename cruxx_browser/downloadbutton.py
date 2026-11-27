@@ -5,6 +5,8 @@ time after. With the setting "Always show the downloads button" it stays.
 A click opens the downloads panel.
 """
 
+import os
+
 import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import GLib, Gtk  # noqa: E402
@@ -12,6 +14,27 @@ from gi.repository import GLib, Gtk  # noqa: E402
 from .widgets import Glyph
 
 LINGER_MS = 4000
+
+# A file of these kinds can start a program. "Open" refuses them. The user can
+# still show the file in the folder and start it by hand.
+RISKY_SUFFIXES = (".desktop", ".sh", ".bash", ".run", ".bin", ".appimage", ".exe",
+                  ".msi", ".bat", ".cmd", ".com", ".scr", ".jar", ".py", ".pl", ".rb",
+                  ".js", ".mjs", ".vbs", ".ps1", ".command", ".service", ".timer",
+                  ".so", ".deb", ".rpm", ".pkg")
+
+
+def may_open(path):
+    """Return True if the one-click "Open" may open the file PATH.
+
+    No for a risky kind (see RISKY_SUFFIXES) and for a file with an execute bit.
+    """
+    name = os.path.basename(path).lower()
+    if name.endswith(RISKY_SUFFIXES):
+        return False
+    try:
+        return not os.stat(path).st_mode & 0o111
+    except OSError:
+        return False
 
 
 def button_state(downloads, always):

@@ -28,9 +28,9 @@ def super_held(state):
     return bool(int(state) & (SUPER_BIT | MOD4_BIT))
 
 
-# Keys of PLAIN that work only with Super, not with Ctrl. The user chose
-# Super+T for a new tab. Ctrl+T then goes to the page.
-SUPER_ONLY_PLAIN = ("t",)
+# Keys of PLAIN that work only with Super, not with Ctrl. None now: Ctrl+T opens
+# a tab like in other browsers. See ALIASES for Super+Y.
+SUPER_ONLY_PLAIN = ()
 
 
 def plain_action(name, state):
@@ -68,18 +68,36 @@ def number_action(cmd, alt, swapped):
 # Ctrl or Super + key. The value is the name of a Window method.
 PLAIN = {
     "t": "open_tab", "w": "_close_active", "l": "focus_omnibox", "k": "open_switcher",
-    "r": "_reload", "f": "open_find", "d": "duplicate", "b": "_toggle_bookmarks",
-    "y": "_toggle_history", "s": "toggle_strip", "bracketleft": "_back",
-    "bracketright": "_forward", "i": "open_site_card", "comma": "open_settings",
-    "q": "quit_app",
+    "r": "_reload", "f": "open_find", "d": "bookmark", "e": "duplicate",
+    "b": "_toggle_bookmarks", "h": "_toggle_history", "j": "_toggle_downloads",
+    "p": "print_page", "s": "toggle_strip",
+    "bracketleft": "_back", "bracketright": "_forward", "i": "open_site_card",
+    "comma": "open_settings", "q": "quit_app",
 }
 # Ctrl or Super + Shift + key.
 SHIFT = {
     "t": "reopen_closed", "s": "toggle_side", "d": "toggle_pin", "c": "copy_url",
-    "v": "paste_and_go", "b": "bookmark", "j": "_toggle_downloads",
-    "n": "_open_private", "h": "start_hide", "u": "open_hidden_list",
+    "v": "paste_and_go", "n": "_open_private", "h": "start_hide", "u": "open_hidden_list",
     "r": "toggle_reader", "p": "toggle_float",
 }
+# Old keys that stay. Each is (key, shift, action, super only). The window tries
+# them when no key of the two tables (and no custom key) matches. Ctrl+Y is "redo"
+# in a text field, so only Super+Y opens the history panel.
+ALIASES = (
+    ("b", True, "bookmark", False),
+    ("j", True, "_toggle_downloads", False),
+    ("y", False, "_toggle_history", True),
+)
+
+
+def alias_action(name, shift, state):
+    """Return the action of the old key NAME (with SHIFT, modifier bits STATE), or None."""
+    for key, with_shift, action, super_only in ALIASES:
+        if key == name and with_shift == bool(shift) and (super_held(state) or not super_only):
+            return action
+    return None
+
+
 # Keys that the window handles with its own rules (not in the two tables).
 SPECIAL = (
     ("Ctrl or Super+Alt+R", "Reload from the origin"),
@@ -96,9 +114,12 @@ SPECIAL = (
     ("Ctrl or Super+plus, minus, 0", "Zoom in, zoom out, reset zoom"),
     ("F5", "Reload"),
     ("F11", "Fullscreen"),
+    ("F12", "Web inspector"),
+    ("Ctrl or Super+Shift+B, Shift+J", "Bookmark page, downloads panel (old keys)"),
+    ("Super+Y", "History panel (old key)"),
     ("Peek key+click on a link", "Peek: show the link in a card (choose the key in Settings)"),
     ("Alt+click on a link", "Split View, if you turn it on in Settings"),
-    ("Esc", "Close peek card, address field, switcher, panel, find bar, or picker"),
+    ("Esc", "Stop loading, or close peek card, address field, switcher, panel, find bar, or picker"),
 )
 LABELS = {
     "open_tab": "New tab", "_close_active": "Close tab",
@@ -112,7 +133,7 @@ LABELS = {
     "paste_and_go": "Paste and go", "bookmark": "Bookmark page",
     "_toggle_downloads": "Downloads panel", "_open_private": "Private tab",
     "start_hide": "Hide element", "open_hidden_list": "Hidden elements on this site",
-    "toggle_reader": "Reading mode", "toggle_float": "Float the video of this page",
+    "toggle_reader": "Reading mode", "print_page": "Print", "toggle_float": "Float the video of this page",
 }
 KEY_NAMES = {"bracketleft": "[", "bracketright": "]", "comma": ","}
 

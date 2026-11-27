@@ -46,6 +46,16 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        if self.path.startswith("/dl-ok"):
+            # Pass M, B3: a download with a small body.
+            body = b"0123456789"
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition", "attachment; filename=\"b.dat\"")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path.startswith("/twin.md"):
             self.send_response(200)
             self.send_header("Content-Type", "text/markdown; charset=utf-8")

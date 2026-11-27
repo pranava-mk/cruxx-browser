@@ -56,6 +56,19 @@ def accepts(template):
     return _MARK in (parts.path + parts.query + parts.fragment)
 
 
+def address(typed):
+    """Return TYPED as an address. A site without a scheme gets https://.
+
+    Example: www.youtube.com/results?search_query=%s. The text must start
+    with a letter or a digit and must not hold "://".
+    Upstream: Keyword.swift address(_:), commit ebfd616.
+    """
+    text = (typed or "").strip()
+    if not text or "://" in text or not text[0].isalnum():
+        return text
+    return "https://" + text
+
+
 def host_of(template):
     """Return the host of TEMPLATE without "www.", for a row title."""
     try:
@@ -99,7 +112,7 @@ def problem(word, template, among):
     for entry in among:
         if entry["keyword"].lower() == word.lower():
             return "%s already goes to %s." % (entry["keyword"], host_of(entry["template"]))
-    if not accepts((template or "").strip()):
+    if not accepts(address(template)):
         return "Use an http or https address with %s once, where the words go."
     return None
 

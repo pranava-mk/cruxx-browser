@@ -2,6 +2,7 @@
 
 import argparse
 import logging
+import os
 import sys
 
 
@@ -39,7 +40,7 @@ def build_parser():
                                                   "look-dusk", "look-misc", "browse-misc",
                                                   "bookmarks-bar", "downloads-button", "switcher", "keywords", "popups", "sidebar-variants", "toolbar-left", "space-routes", "little", "popup-window", "settings-pass-f", "settings-pass-h", "settings-pass-i", "settings-pass-j",
                                                   "settings-tabs", "settings-browsing",
-                                                  "privacy-misc", "click-frames"),
+                                                  "privacy-misc", "click-frames", "pass-m-b", "pass-m-a"),
                         help=argparse.SUPPRESS)
     # Write a PNG of the main window just before a test run ends.
     parser.add_argument("--test-shot", metavar="FILE", help=argparse.SUPPRESS)
@@ -72,7 +73,13 @@ def main(argv=None):
     # A test run never joins a running instance.
     app = CruxxApp(parse_args, unique=not (opts.test_url or opts.test_action or opts.test_shot))
     status = app.run(["cruxx-browser"] + argv)
-    return app.exit_code or status
+    code = app.exit_code or status
+    # The store is closed and the disk queue is empty. Python must not free the
+    # WebKit objects now: that crashed in g_object_unref at exit (R-9).
+    logging.shutdown()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(code & 0xFF if isinstance(code, int) else 1)
 
 
 if __name__ == "__main__":

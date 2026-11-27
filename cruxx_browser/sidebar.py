@@ -31,6 +31,13 @@ ROW_HEIGHT = 28
 ROOMY_HEIGHT = 36
 ROW_GAP = 2
 PIN_SIZE = 34
+# With "Roomier tabs" a pinned square is bigger. Upstream: Side.swift square(roomy:), 444a16e.
+PIN_SIZE_ROOMY = 44
+
+
+def pin_size(settings):
+    """Return the side of a pinned square in the column."""
+    return PIN_SIZE_ROOMY if settings["sidebar_roomy"] else PIN_SIZE
 PIN_GAP = 4
 # Times of the slides, in ms. See motion.py.
 ROW_SLIDE_MS = 160
@@ -351,7 +358,7 @@ class PinTile(Gtk.EventBox):
         make_source(self, win, tab)
         make_dest(self, win, True, tab, horizontal=True)
         self.get_style_context().add_class("cruxx-pin")
-        self.mark = Mark(16)
+        self.mark = Mark(20 if width > PIN_SIZE and height > PIN_SIZE else 16)
         # The unread count hangs from the top right corner of the mark.
         self.badge = Gtk.Label()
         self.badge.get_style_context().add_class("cruxx-badge-pin")
@@ -364,6 +371,23 @@ class PinTile(Gtk.EventBox):
         overlay.add(self.mark)
         overlay.add_overlay(self.badge)
         overlay.set_overlay_pass_through(self.badge, True)
+        # The speaker: the page plays sound or was muted. A click mutes it.
+        # Upstream: SideIcons.swift CornerSpeaker, TabBar.swift (4c7cd29).
+        self.speaker = Gtk.EventBox()
+        self.speaker.set_visible_window(False)
+        self.speaker.set_size_request(13, 13)
+        self.speaker.set_halign(Gtk.Align.END)
+        self.speaker.set_valign(Gtk.Align.END)
+        self.speaker.set_margin_end(3)
+        self.speaker.set_margin_bottom(3)
+        self.speaker_glyph = Glyph("speaker", 13, 7, "regular")
+        self.speaker.add(self.speaker_glyph)
+        self.speaker_glyph.show()
+        self.speaker.get_style_context().add_class("cruxx-audio")
+        self.speaker.set_no_show_all(True)
+        self.speaker.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+        self.speaker.connect("button-press-event", self._on_speaker_press)
+        overlay.add_overlay(self.speaker)
         self.add(overlay)
         track_press(self)
         self.connect("button-press-event", self._on_press)
@@ -371,6 +395,13 @@ class PinTile(Gtk.EventBox):
         self._shown = None
         self.show_all()
         self.update(False)
+
+    def _on_speaker_press(self, _w, event):
+        if event.button in (8, 9):
+            return False
+        if event.button == 1:
+            self.win.toggle_mute(self.tab)
+        return True
 
     def _on_press(self, _w, event):
         if event.button in (8, 9):
@@ -424,10 +455,13 @@ class PinTile(Gtk.EventBox):
         glyph = settings["glyph"]
         count = unread_count(tab.page_title) if settings["tabs_pin_counts"] else None
         state = (tab.title, tab.favicon, tab.url, live, tab.private, tab.floating,
-                 tab.asleep, glyph, count)
+                 tab.asleep, glyph, count, tab.playing, tab.muted)
         if state == self._shown:
             return
         self._shown = state
+        self.speaker.set_visible(bool(tab.playing or tab.muted))
+        self.speaker_glyph.set_kind("speaker-muted" if tab.muted else "speaker")
+        self.speaker.set_tooltip_text("Unmute this tab" if tab.muted else "Mute this tab")
         self.mark.set_dim(tab.asleep)
         self.mark.set_content(tab.favicon if glyph == "icon" else None,
                               letter_for(tab.url, tab.title))
@@ -987,12 +1021,13 @@ class TabStrip:
         side.pack_start(self.side_address, False, False, 0)
         side.pack_start(self.left_pager, True, True, 0)
         # What plays in another tab, above the foot. Upstream: Player.swift.
-        self.player_row = PlayerRow(win)
-        self.player_row.set_no_show_all(True)
-        self.player_row.set_margin_start(SIDE_PAD)
-        self.player_row.set_margin_end(SIDE_PAD)
-        self.player_row.set_margin_top(4)
-        side.pack_start(self.player_row, False, False, 0)
+        # One row for each tab that plays out of sight, the newest on top.
+        # Upstream: Player.swift (Browser.players), commit 056958d.
+        self.player_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.player_box.set_no_show_all(True)
+        self.player_rows = []
+        self.player_row = self._new_player_row()
+        side.pack_start(self.player_box, False, False, 0)
         side.pack_start(self.left_foot, False, False, 0)
         # The name of a space shows for a moment over the foot, after a switch.
         self.capsule = Gtk.Label()
@@ -1147,7 +1182,7 @@ class TabStrip:
                 flow.set_halign(Gtk.Align.START)
                 flow.set_valign(Gtk.Align.START)
                 for tab in pins:
-                    tile = PinTile(win, tab, PIN_SIZE, PIN_SIZE)
+                    tile = PinTile(win, tab, pin_size(win.store.settings), pin_size(win.store.settings))
                     made.append((tile, tab is space.active))
                     flow.add(tile)
                 box.pack_start(flow, False, False, 0)
@@ -1304,7 +1339,7 @@ class TabStrip:
     # the column: width, strip of icons, handle
     def pins_per_line(self):
         pad = ICON_PAD if self.icons else SIDE_PAD
-        return sidefold.pins_per_line(self.width, pad, PIN_SIZE, PIN_GAP)
+        return sidefold.pins_per_line(self.width, pad, pin_size(self.win.store.settings), PIN_GAP)
 
     def set_folded(self, folded):
         """Fold the column to the strip of icons (Ctrl+S with that setting), or unfold it."""
@@ -1400,9 +1435,33 @@ class TabStrip:
         if raw is not None:
             self.win.set_option("sidebar_width", raw)
 
+    def _new_player_row(self):
+        row = PlayerRow(self.win)
+        row.set_no_show_all(True)
+        row.set_margin_start(SIDE_PAD)
+        row.set_margin_end(SIDE_PAD)
+        self.player_box.pack_start(row, False, False, 0)
+        self.player_rows.append(row)
+        return row
+
     def sync_player(self, tab):
-        """Show the player row for TAB, or hide it if TAB is None."""
-        self.player_row.sync(tab)
+        """Show one player row for each tab that plays out of sight.
+
+        TAB is the newest of them, or None. The strip asks the window for the
+        whole list, so the call sites stay as they are.
+        """
+        win = self.win
+        if tab is None:
+            tabs = []
+        else:
+            tabs = win.sounding.pick_all(win.shown_tabs(), win.visible_tabs(),
+                                         win.store.settings["sidebar_player"]) or [tab]
+        while len(self.player_rows) < len(tabs):
+            self._new_player_row()
+        for index, row in enumerate(self.player_rows):
+            row.sync(tabs[index] if index < len(tabs) else None)
+        self.player_box.set_visible(bool(tabs))
+        self.player_box.set_margin_top(4 if tabs else 0)
 
     def sync_helm(self, can_back, can_forward, loading):
         """Match both rows of buttons to the settings and to the page in front."""
@@ -1465,7 +1524,7 @@ class TabStrip:
     def drag_zone(self, on):
         """Show an empty pin area while a tab is dragged, so it can be pinned."""
         if on:
-            self.pins_flow.set_size_request(-1, PIN_SIZE)
+            self.pins_flow.set_size_request(-1, pin_size(self.win.store.settings))
             self.pins_flow.set_visible(True)
         else:
             self.pins_flow.set_size_request(-1, -1)
@@ -1487,7 +1546,8 @@ class TabStrip:
         for tab in tabs:
             if tab not in self.items:
                 if tab.pinned and not self._kind(tab, left)[1]:
-                    widget = (PinTile(self.win, tab, PIN_SIZE, PIN_SIZE) if left
+                    widget = (PinTile(self.win, tab, pin_size(self.win.store.settings),
+                                      pin_size(self.win.store.settings)) if left
                               else PinTile(self.win, tab, TOP_PIN_WIDTH, ROW_HEIGHT))
                     widget.holder = widget
                 else:

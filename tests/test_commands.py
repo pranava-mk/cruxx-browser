@@ -137,24 +137,60 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class SuperOnlyNewTab(unittest.TestCase):
-    """The user chose Super+T for a new tab. Ctrl+T must not open one."""
+class CtrlKeys(unittest.TestCase):
+    """Ctrl keys of a main browser (pass M, B1)."""
 
-    def test_ctrl_t_is_not_new_tab(self):
+    def test_ctrl_t_is_new_tab(self):
         from cruxx_browser import shortcuts
-        self.assertIsNone(shortcuts.plain_action("t", shortcuts.CTRL_BIT))
-
-    def test_super_t_is_new_tab(self):
-        from cruxx_browser import shortcuts
+        self.assertEqual(shortcuts.plain_action("t", shortcuts.CTRL_BIT), "open_tab")
         self.assertEqual(shortcuts.plain_action("t", shortcuts.SUPER_BIT), "open_tab")
-        self.assertEqual(shortcuts.plain_action("t", shortcuts.MOD4_BIT), "open_tab")
 
     def test_ctrl_still_works_for_others(self):
         from cruxx_browser import shortcuts
         self.assertEqual(shortcuts.plain_action("r", shortcuts.CTRL_BIT), "_reload")
 
-    def test_rows_say_super_t(self):
+    def test_browser_keys(self):
         from cruxx_browser import shortcuts
-        keys = [k for k, _a in shortcuts.rows()]
-        self.assertIn("Super+T", keys)
-        self.assertNotIn("Ctrl or Super+T", keys)
+        want = {"d": "bookmark", "h": "_toggle_history", "j": "_toggle_downloads",
+                "p": "print_page", "l": "focus_omnibox", "f": "open_find", "w": "_close_active",
+                "e": "duplicate"}
+        for key, action in want.items():
+            self.assertEqual(shortcuts.PLAIN.get(key), action, key)
+        self.assertEqual(shortcuts.SHIFT["t"], "reopen_closed")
+        self.assertEqual(shortcuts.SHIFT["n"], "_open_private")
+
+    def test_every_action_has_a_label_and_one_key(self):
+        from cruxx_browser import shortcuts
+        actions = list(shortcuts.PLAIN.values()) + list(shortcuts.SHIFT.values())
+        self.assertEqual(len(actions), len(set(actions)))
+        for action in actions:
+            self.assertIn(action, shortcuts.LABELS)
+
+    def test_ctrl_y_goes_to_the_page(self):
+        from cruxx_browser import keymap, shortcuts
+        self.assertIsNone(keymap.match({}, "y", False, True, False))
+        self.assertEqual(keymap.match({}, "y", False, True, True) or
+                         shortcuts.alias_action("y", False, shortcuts.SUPER_BIT),
+                         "_toggle_history")
+        self.assertIsNone(shortcuts.alias_action("y", False, shortcuts.CTRL_BIT))
+
+    def test_page_keys_are_not_taken(self):
+        from cruxx_browser import keymap
+        for key in ("a", "c", "v", "x", "z", "y", "backspace", "Left", "Right"):
+            self.assertIsNone(keymap.match({}, key, False, True, False), key)
+
+    def test_old_keys_stay(self):
+        from cruxx_browser import shortcuts
+        self.assertEqual(shortcuts.alias_action("b", True, shortcuts.CTRL_BIT), "bookmark")
+        self.assertEqual(shortcuts.alias_action("j", True, shortcuts.CTRL_BIT),
+                         "_toggle_downloads")
+        self.assertIsNone(shortcuts.alias_action("b", False, shortcuts.CTRL_BIT))
+
+    def test_rows_list_the_new_keys(self):
+        from cruxx_browser import shortcuts
+        rows = dict(shortcuts.rows())
+        self.assertEqual(rows["Ctrl or Super+T"], "New tab")
+        self.assertEqual(rows["Ctrl or Super+D"], "Bookmark page")
+        self.assertEqual(rows["Ctrl or Super+E"], "Duplicate tab")
+        self.assertEqual(rows["Ctrl or Super+P"], "Print")
+        self.assertIn("F12", rows)

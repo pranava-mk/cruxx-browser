@@ -12,6 +12,8 @@ clear the flag. The file settings-map.md in the work notes lists each row.
 import re
 from dataclasses import dataclass
 
+from . import spelllang
+
 # Page id, title, icon names (the first one that the icon theme has is used),
 # and the block of the navigation list (a line shows between blocks).
 PAGES = (
@@ -233,9 +235,9 @@ ITEMS = (
           "The tabs stay in sight as a narrow column of icons",
           "collapse, collapsed, compact, narrow, hide sidebar, icons only, favicons",
           parent="tabs.layout", keys=("sidebar_fold_icons",)),
-    _have("fold.loadingLine", "window", "A loading line with the tabs hidden",
-          "With the tabs folded away, a thin line along the page top while it loads",
-          "loading, progress, bar, spinner, indicator, hidden sidebar, folded", keys=("fold_loading_line",)),
+    _have("fold.loadingLine", "window", "Loading line along the page's top",
+          "A thin line shows how far a page has loaded",
+          "loading, progress, line, bar, spinner, indicator, load, hidden sidebar, folded", keys=("fold_loading_line",)),
     _have("layout.cards", "window", "The page as a card",
           "A little room around the page, with rounded corners. For tabs down the side",
           "edge to edge, rounded, margin", parent="tabs.layout", keys=("layout_cards",)),
@@ -450,8 +452,8 @@ ITEMS = (
           "boost, boosts, css, style, stylesheet, customize, custom css, theme",
           keys=("sites_styles", "style_editor_width", "style_editor_height")),
     _have("autocorrect", "pages", "Check spelling as you type",
-          "Underline words that the spell checker does not know",
-          "autocorrect, spelling, spell", keys=("autocorrect",)),
+          spelllang.row_text(spelllang.locale_names()),
+          "autocorrect, spelling, spell, dictionary, hunspell", keys=("autocorrect",)),
 
     # Spaces and pins
     _todo("arc.setup", "arc", "Set up like Arc",
@@ -664,12 +666,27 @@ def _haystack(it):
     return " ".join(parts).lower()
 
 
+_HAYS = {}
+
+
+def _sought(it):
+    """Return (haystack, first letters of its words) of IT. Kept for the next key."""
+    cached = _HAYS.get(id(it))
+    if cached is None:
+        hay = _haystack(it)
+        cached = (hay, frozenset(w[0] for w in hay.replace(",", " ").split()))
+        _HAYS[id(it)] = cached
+    return cached
+
+
 def find(typed, include_todo=False):
     """Return the rows that match TYPED, in the order of the pages and groups.
 
     Every word that was typed must be in the title, the detail, the group, the
-    page, the other words or the keys of the row. Rows that are not ready
-    (todo) do not show unless INCLUDE_TODO is true.
+    page, the other words or the keys of the row. A word of one letter must
+    start a word of the row (a lone "d" was in nearly every row). Rows that
+    are not ready (todo) do not show unless INCLUDE_TODO is true.
+    Upstream: SettingsIndex.swift, commit fdc3d95.
     """
     words = (typed or "").lower().split()
     if not words:
@@ -680,8 +697,8 @@ def find(typed, include_todo=False):
     for position, it in enumerate(ITEMS):
         if it.todo and not include_todo:
             continue
-        hay = _haystack(it)
-        if all(word in hay for word in words):
+        hay, starts = _sought(it)
+        if all((word in starts) if len(word) == 1 else (word in hay) for word in words):
             found.append((page_order.get(it.page, 0), group_order.get(it.group, 0),
                           position, it))
     found.sort(key=lambda entry: entry[:3])

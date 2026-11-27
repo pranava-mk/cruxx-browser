@@ -4,8 +4,12 @@ This module turns typed text into a URL. It also ranks history entries for
 completion. It does not import Gtk or WebKit.
 """
 
+import os
+import pathlib
 import re
 import urllib.parse
+
+from . import privacy, security
 
 ENGINES = {
     "duckduckgo": "https://duckduckgo.com/?q={q}",
@@ -58,15 +62,34 @@ def address_url(text):
     if match and all(int(part) <= 255 for part in match.groups()[:4]):
         return "http://" + text
     if _HOST.match(text):
-        return "https://" + text
+        # A name of a home or office network has no https: open it over http.
+        # Upstream: Address.swift:82 (lanName), commit 16fd7dc.
+        host = re.split(r"[:/?#]", text, maxsplit=1)[0]
+        return ("http://" if privacy.lan_name(host) else "https://") + text
     return None
+
+
+def file_url(text):
+    """Return a file: address for TEXT if TEXT is a file: address or a path that exists.
+
+    The address field and the command line only. TEXT starts with "file://", "/" or "~/".
+    """
+    text = (text or "").strip()
+    if text.lower().startswith("file://"):
+        return text if security.is_file_url(text) else None
+    if not (text.startswith("/") or text.startswith("~/")):
+        return None
+    path = os.path.abspath(os.path.expanduser(text))
+    if not os.path.exists(path):
+        return None
+    return pathlib.Path(path).as_uri()
 
 
 def classify(text, engine=DEFAULT_ENGINE, custom=""):
     """Return a URL for typed TEXT. Return None for empty input."""
     if text is None or not text.strip():
         return None
-    return address_url(text) or search_url(text.strip(), engine, custom)
+    return address_url(text) or file_url(text) or search_url(text.strip(), engine, custom)
 
 
 def _host_of(url):

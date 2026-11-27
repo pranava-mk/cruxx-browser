@@ -1,7 +1,7 @@
 """Pure rules for the player row at the foot of the column. No Gtk here.
 
-The row shows the newest tab that makes a sound out of sight, with its pause
-and play. Upstream: Player.swift:84-110 (Browser.player and Browser.heard).
+The player has one row for each tab that makes a sound out of sight, the newest
+first. Each row has its pause and play. Upstream: Player.swift:84-110 (Browser.player and Browser.heard).
 """
 
 
@@ -28,16 +28,22 @@ class Sounding:
     def forget(self, tab):
         self.order = [t for t in self.order if t is not tab]
 
-    def pick(self, in_row, shown, enabled=True, column=True):
-        """Return the tab the player is for, or None.
+    def pick_all(self, in_row, shown, enabled=True, column=True):
+        """Return every tab the player is for, the newest first.
 
-        The newest to make a sound, of the tabs IN_ROW that are not in SHOWN
-        and not floating. Nil with the switch off or with no column of titles.
-        Upstream: Player.swift:84-95 (Browser.player).
+        The tabs IN_ROW that make a sound, are not in SHOWN and do not float.
+        The list is empty with the switch off or with no column of titles.
+        Upstream: Player.swift (Browser.players), commit 056958d.
         """
         if not enabled or not column:
-            return None
-        for tab in reversed(self.order):
-            if tab not in shown and not tab.floating and tab in in_row:
-                return tab
-        return None
+            return []
+        return [tab for tab in reversed(self.order)
+                if tab not in shown and not tab.floating and tab in in_row]
+
+    def pick(self, in_row, shown, enabled=True, column=True):
+        """Return the newest tab the player is for, or None.
+
+        Upstream: Player.swift:84-95 (Browser.player, the first of Browser.players).
+        """
+        tabs = self.pick_all(in_row, shown, enabled, column)
+        return tabs[0] if tabs else None

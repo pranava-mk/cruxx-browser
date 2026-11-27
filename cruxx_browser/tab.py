@@ -5,13 +5,15 @@ import json
 import logging
 import os
 import time
+import urllib.parse
 
 import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("WebKit2", "4.1")
 from gi.repository import Gdk, Gio, GLib, WebKit2  # noqa: E402
 
-from . import cleanlink, pins, popups, privacy, security, sidefold, sitestyles, store  # noqa: E402
+from . import (cleanlink, crashpage, dnsretry, errorpage, loadturns, pins, popups,  # noqa: E402
+               privacy, security, sidefold, sitestyles, store, trust)
 
 log = logging.getLogger(__name__)
 WORLD = "cruxx"
@@ -32,6 +34,29 @@ def read_resource(name):
 def js_call(function_source, argument):
     """Return JS that calls FUNCTION_SOURCE with ARGUMENT as a JSON literal."""
     return "(" + function_source.strip() + ")(" + json.dumps(argument) + ");"
+
+
+def _later(seconds, call):
+    """Start a one-shot timer. Return a handle for _cancel."""
+    return GLib.timeout_add(int(seconds * 1000), call)
+
+
+def _cancel(handle):
+    """Stop a timer of _later. A timer that already ran is ignored."""
+    if handle is not None and GLib.MainContext.default().find_source_by_id(handle) is not None:
+        GLib.source_remove(handle)
+
+
+# Background pages load a few at a time. One queue for the process.
+# Upstream: LoadTurns.swift:41 (at), commit 0c0bcb0.
+TURNS = loadturns.LoadTurns(loadturns.default_limit(), _later, _cancel)
+# A notice page that we made shows for this long before a real page counts (seconds).
+NOTICE_SETTLE_S = 3.0
+# The pause before a crashed front page loads again. The notice shows in the meantime.
+RECOVER_DELAY_MS = 400
+# A certificate that we trusted by rule is tried again at most once in this time.
+TLS_AUTO_GAP_S = 5.0
+MAX_FILE_URI = 8192
 
 
 def rgba(hex_color):
@@ -96,6 +121,27 @@ class Tab:
         self.space_hint = None
         # The view that opened this tab as a pop-up. The new view must be related to it.
         self.related = None
+        # The notice that this tab shows in place of a page, or None. A dict with "kind"
+        # ("failure", "crash" or "tls"), "uri" and, for "tls", "cert", "host" and "key".
+        self._notice = None
+        # Time (monotonic) when we asked for a notice page. See _on_load_changed.
+        self._notice_at = 0.0
+        # How often the page process of this tab ended lately. Upstream: Tab.swift:1987.
+        self._crashes = crashpage.CrashCount()
+        self._recover_timer = None
+        # The tries after a name lookup failure. Upstream: DNSRetry.swift:63.
+        self._retry = dnsretry.Retry(
+            _later, _cancel, self.in_sight, self._dns_load,
+            lambda uri: bool(self._notice and self._notice["kind"] == "failure"
+                             and self._notice["uri"] == uri))
+        # (address, time) of the last certificate that was trusted by rule.
+        self._tls_auto = None
+        # file: addresses that the user opened in this tab, and the one that waits for
+        # its navigation decision as (address, time). See _file_allowed.
+        self._user_files = set()
+        self._file_armed = None
+        # True while a page of this tab is full screen. See view_gone.
+        self._page_fs = False
 
     # state
     @property
@@ -220,6 +266,7 @@ class Tab:
                 ("mouse-target-changed", self._on_target),
                 ("leave-notify-event", self._on_leave),
                 ("load-failed-with-tls-errors", self._on_tls_error),
+                ("web-process-terminated", self._on_process_terminated),
                 ("enter-fullscreen", self._on_enter_fullscreen),
                 ("leave-fullscreen", self._on_leave_fullscreen)):
             view.connect(name, handler)
@@ -231,19 +278,77 @@ class Tab:
             win.add_view(self)
         url = self.stored_url
         if url:
-            self.load(url)
+            self._start_load(url, view)
         return view
 
-    def load(self, url, clean=False, skip_https=False):
+    def in_sight(self):
+        """True if the user can see this tab: in front, the pair partner, a card, a window.
+
+        Upstream: LoadTurns.swift:60 (inSight).
+        """
+        win = self.win
+        if self.peek or self.holder is not None or self.floating:
+            return True
+        if win.active is self:
+            return True
+        split = win.split_of(self)
+        return split is not None and split.other(self) is win.active
+
+    def _start_load(self, url, view):
+        """Load the stored address: now if the tab is in sight, else when a turn is free.
+
+        Upstream: Tab.swift:3254 (inTurn), LoadTurns.swift:76 (start).
+        """
+        def turn():
+            # The tab can sleep or load another page while the load waits.
+            if self.view is not view or self.stored_url != url:
+                return False
+            self.load(url, _turn=True)
+            return True
+
+        TURNS.start(self, turn, self.in_sight(), lambda: self.view is view)
+
+    def shown(self):
+        """The window shows this tab now: a waiting load and a waiting retry go at once."""
+        TURNS.shown(self)
+        self._retry.shown()
+
+    def view_gone(self):
+        """The WebView of this tab goes (close or sleep): stop every timer of the tab.
+
+        A page in full screen takes the window out of full screen. Upstream: commit e5ea74d.
+        """
+        TURNS.drop(self)
+        self._retry.stop()
+        _cancel(self._recover_timer)
+        self._recover_timer = None
+        self._notice = None
+        self._notice_at = 0.0
+        self._file_armed = None
+        if self._page_fs:
+            self._page_fs = False
+            self.win.set_page_fullscreen(False)
+
+    def load(self, url, clean=False, skip_https=False, _turn=False):
         """Load URL. Set the shield state for its host just before the load.
 
         If CLEAN is true, the user started the load: remove tracking parameters.
+        A file: address loads only when CLEAN is true (the address field, the command
+        line, xdg-open) or when the user opened it in this tab before (a tab that woke
+        up). The callers for page links, pop-ups and the context menu never pass a file:
+        address. See _file_allowed for the navigation check.
         """
         if clean:
             url = self.win.clean_url(url, self.private)
-        if not security.loadable(url):
+        file_ok = security.is_file_url(url) and (clean or url in self._user_files)
+        if not security.loadable(url) and not file_ok:
             log.debug("load refused: scheme not allowed")
             return
+        if file_ok:
+            self._user_files.add(url)
+            self._file_armed = (url, time.monotonic())
+        if not _turn:
+            TURNS.drop(self)
         self.ensure_view()
         view = self.view
         # "Try HTTPS first": load the https address. If it fails, load the http one.
@@ -501,6 +606,7 @@ class Tab:
 
     def _on_load_changed(self, view, event):
         if event == WebKit2.LoadEvent.STARTED:
+            TURNS.started(self)
             # Another address than the https try: the try is over.
             if self._https_try and view.get_uri() != self._https_try[0]:
                 self._https_try = None
@@ -510,6 +616,13 @@ class Tab:
             self.win.clear_permission_bars(self)
             self.win.passwords.page_started(self)
         if event == WebKit2.LoadEvent.COMMITTED:
+            if time.monotonic() - self._notice_at < NOTICE_SETTLE_S:
+                # This is the notice that we loaded: keep its state.
+                self._notice_at = 0.0
+            else:
+                # A page came. The notice and the tries are over.
+                self._notice = None
+                self._retry.stop()
             self._https_try = None
             self.win.apply_zoom(self)
             # The page may have come by a redirect: wear the style of the host that
@@ -520,6 +633,7 @@ class Tab:
                 self.push_style()
         self.win.load_changed(self, event)
         if event == WebKit2.LoadEvent.FINISHED:
+            TURNS.finish(self)
             self.win.passwords.page_finished(self)
 
     def _https_fallback(self, uri, error=None):
@@ -550,6 +664,131 @@ class Tab:
         if self._https_fallback(uri, error):
             return True
         self.win.load_failed(self)
+        TURNS.finish(self)
+        domain, code = error.domain, error.code
+        if errorpage.is_cancel(domain, code):
+            return False
+        if errorpage.is_lookup_failure(domain, code):
+            # Upstream: Browser.swift:10417-10424. The name may work a moment later.
+            text = self._retry.failed(uri)
+        else:
+            self._retry.stop()
+            text = errorpage.failure_message(domain, code)
+        self._show_notice("failure", uri, errorpage.failure_page(self.win.colors, text, uri))
+        return True
+
+    # notices: load failure, page process end, certificate warning
+    def _show_notice(self, kind, uri, page, **extra):
+        """Show PAGE in place of the page. The address stays URI."""
+        if self.view is None:
+            return
+        self._notice = dict(extra, kind=kind, uri=uri)
+        self._notice_at = time.monotonic()
+        self.view.load_alternate_html(page, uri or "about:blank", None)
+
+    def _dns_load(self, uri):
+        """One more try of a page that failed on its name lookup."""
+        self.load(uri, skip_https=True)
+
+    def _page_command(self, command):
+        """The user clicked a button of a notice. Act only if that notice shows now."""
+        notice, view = self._notice, self.view
+        if notice is None or view is None:
+            return False
+        if command == "cruxx-retry":
+            self.load(notice["uri"], skip_https=True)
+        elif command == "cruxx-back":
+            if view.can_go_back():
+                view.go_back()
+        elif command == "cruxx-trust" and notice["kind"] == "tls":
+            self._trust_certificate(notice["cert"], notice["host"], notice["key"])
+            self.load(notice["uri"], skip_https=True)
+        return False
+
+    def _trust_certificate(self, certificate, host, key):
+        """Trust CERTIFICATE for HOST in the web context of this tab until the browser quits.
+
+        Only this certificate for only this host. Nothing is saved to disk.
+        """
+        self.view.get_context().allow_tls_certificate_for_host(certificate, host)
+        trust.EXCUSED.add(key)
+        log.info("certificate accepted for this run")
+
+    def _on_process_terminated(self, view, reason):
+        """The page process ended. Upstream: Dialogs.swift:384-420 (pageProcessEnded).
+
+        Our own calls (sleep, closing a view) do not come here: the tab has
+        no view then, or the reason is TERMINATED_BY_API.
+        """
+        if self.view is not view:
+            return
+        kind = crashpage.end_kind(getattr(reason, "value_nick", reason))
+        if kind is None:
+            return
+        self._retry.stop()
+        TURNS.finish(self)
+        uri = view.get_uri() or self.stored_url
+        shown = self.in_sight() and uri not in ("", "about:blank")
+        log.warning("page process ended (%s): %s", kind, "reload" if shown else "sleep")
+        if shown:
+            self._recover(kind, uri)
+        else:
+            # Upstream: Dialogs.swift:410. A tab out of sight loads again when shown.
+            GLib.idle_add(self._sleep_after_end, view)
+
+    def _sleep_after_end(self, view):
+        if self.view is view and self.view is not None:
+            self.win.sleep_tab(self)
+        return False
+
+    def _recover(self, kind, uri):
+        """Load the front page again, unless it keeps dying. Upstream: Tab.swift:2010."""
+        _cancel(self._recover_timer)
+        self._recover_timer = None
+        if self._crashes.another(time.monotonic()):
+            self._show_notice("crash", uri, errorpage.crash_page(
+                self.win.colors, "This page stopped. It loads again.", uri, button=False))
+
+            def again():
+                self._recover_timer = None
+                if self.view is not None and self._notice and self._notice["kind"] == "crash":
+                    self.load(uri, skip_https=True)
+                return False
+
+            self._recover_timer = GLib.timeout_add(RECOVER_DELAY_MS, again)
+        else:
+            self._show_notice("crash", uri, errorpage.crash_page(
+                self.win.colors, crashpage.message(kind), uri))
+
+    def _file_allowed(self, action, uri):
+        """True if a navigation to the file: address URI is the user's own.
+
+        A web page must never reach a local file. The WebView does not say which
+        frame or script starts a navigation. So a file: address passes only when:
+        (1) Tab.load armed it a moment ago (address field, command line, xdg-open),
+        (2) the user goes back, forward or reloads in the history of this tab to an
+            address that the user opened, or
+        (3) the user clicks a link in a page that is itself a local file.
+        Every other file: navigation is blocked. This includes a link or script in an
+        http(s) page. The notice page of a failed file load is allowed once.
+        """
+        if len(uri) > MAX_FILE_URI or not security.is_file_url(uri):
+            return False
+        now = time.monotonic()
+        armed, self._file_armed = self._file_armed, None
+        if armed is not None and armed[0] == uri and now - armed[1] < CLICK_TTL_S:
+            return True
+        if self._notice is not None and self._notice["uri"] == uri and (
+                now - self._notice_at < NOTICE_SETTLE_S):
+            return True
+        names = WebKit2.NavigationType
+        nav = action.get_navigation_type()
+        if nav in (names.BACK_FORWARD, names.RELOAD) and uri in self._user_files:
+            return True
+        if (nav == names.LINK_CLICKED and action.is_user_gesture()
+                and security.is_file_url(self.url)):
+            self._user_files.add(uri)
+            return True
         return False
 
     def _on_policy(self, view, decision, kind):
@@ -558,12 +797,20 @@ class Tab:
             return False
         action = decision.get_navigation_action()
         uri = action.get_request().get_uri()
+        if kind == types.NAVIGATION_ACTION and security.uri_scheme(uri) in errorpage.COMMANDS:
+            # A button of a notice that we made. Never a navigation. Only a click counts.
+            decision.ignore()
+            if action.is_user_gesture():
+                GLib.idle_add(self._page_command, security.uri_scheme(uri))
+            return True
         # WebKit 4.1 does not say which frame navigates. Subframe loads also
         # come here (iframe srcdoc and data: frames). WebKit itself blocks a
         # top-level data: navigation that a script starts. Thus treat a
         # navigation as main frame when it opens a window or the user starts it.
         main = kind == types.NEW_WINDOW_ACTION or action.is_user_gesture()
         verdict = security.scheme_decision(uri, main)
+        if verdict == "block" and self._file_allowed(action, uri):
+            verdict = "allow"
         # Never rewrite or redirect a navigation here. WebKit does not say which
         # frame navigates, and an iframe must not be able to replace the page.
         # The top-frame script (resources/click.js) does link cleaning, peek,
@@ -578,6 +825,10 @@ class Tab:
         if verdict == "allow":
             if kind == types.NAVIGATION_ACTION:
                 self._navigation_started(action, uri)
+                self._retry.going(uri, action.get_request().get_http_method() or "GET",
+                                  action.get_navigation_type() in (
+                                      WebKit2.NavigationType.FORM_SUBMITTED,
+                                      WebKit2.NavigationType.FORM_RESUBMITTED))
             decision.use()
         else:
             decision.ignore()
@@ -696,18 +947,47 @@ class Tab:
         return self.win.ask_permission(self, request)
 
     def _on_tls_error(self, view, failing_uri, certificate, errors):
+        """The system does not trust the certificate of the page.
+
+        Upstream: Dialogs.swift:262-320 (trust). This computer itself (localhost and
+        loopback numbers) is trusted: nothing on the network can stand in for it.
+        Any other host: a warning page. "Continue to site" trusts this one certificate
+        for this host until the browser quits. This signal is for the page itself,
+        never for a picture or script that a page pulls in.
+        """
         if self._https_fallback(failing_uri):
             return True
-        self.win.show_tls_error(self, failing_uri, errors)
+        try:
+            host = (urllib.parse.urlsplit(failing_uri).hostname or "").lower()
+        except ValueError:
+            host = ""
+        key = trust.excuse(host, certificate.get_property("certificate-pem"))
+        now = time.monotonic()
+        again = self._tls_auto is not None and self._tls_auto[0] == failing_uri and (
+            now - self._tls_auto[1] < TLS_AUTO_GAP_S)
+        if host and not again and (trust.is_loopback(host) or key in trust.EXCUSED):
+            self._tls_auto = (failing_uri, now)
+            self._trust_certificate(certificate, host, key)
+            GLib.idle_add(self._dns_load, failing_uri)
+            return True
+        reasons = errorpage.tls_reasons(
+            lambda name: bool(errors & getattr(Gio.TlsCertificateFlags, name)))
+        self._show_notice(
+            "tls", failing_uri,
+            errorpage.tls_page(self.win.colors, failing_uri, host, reasons,
+                               view.can_go_back()),
+            cert=certificate, host=host, key=key)
         return True
 
     def _on_enter_fullscreen(self, _view):
         if self.peek or self.holder is not None:
             return True
+        self._page_fs = True
         self.win.set_page_fullscreen(True)
         return False
 
     def _on_leave_fullscreen(self, _view):
+        self._page_fs = False
         self.win.set_page_fullscreen(False)
         return False
 
@@ -722,7 +1002,8 @@ class Tab:
             self.win.passwords.on_message(self, value.to_string())
 
     def _on_context_menu(self, view, menu, _event, hit):
-        if not self.win.opts.dev:
+        # "Inspect Element" shows after F12 has opened the inspector once in this view.
+        if not (self.win.opts.dev or view.get_settings().get_enable_developer_extras()):
             for item in list(menu.get_items()):
                 if item.get_stock_action() == WebKit2.ContextMenuAction.INSPECT_ELEMENT:
                     menu.remove(item)
